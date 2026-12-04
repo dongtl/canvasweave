@@ -21,6 +21,7 @@ type Props = {
   openResult?:{id:string;runId:string}; snapshot:Snapshot; selected:CanvasImageView[]; clear():void; multiple:boolean; toggleMultiple():void;
   relations:boolean; toggleRelations():void; addOpen:boolean; closeAdd():void;
   downstream?:DownstreamSource;
+  operationSelected?:CanvasImageView[];
   definitions:NodeDefinition[]; loading:boolean; catalogError:string; reload():void; submit:CanvasSubmit;
   upload(file:File):Promise<Asset|undefined>; onAdded(id:string,started:boolean):void; showRun(id:string):void;
 };
@@ -83,7 +84,7 @@ export function CanvasActions(p:Props) {
       {p.selected.length>1&&<div className="action-strip"><button onClick={()=>togglePicker("fusion")}><Layers/>{tr("融合生成")}</button><button onClick={()=>togglePicker("grid")}><Images/>{tr("拼成一张")}</button><button onClick={()=>togglePicker("export")}><Package/>{tr("导出所选")}</button></div>}
       {!panel&&(notice||error)&&<p role={error?"alert":"status"}>{tr(error||notice)} <button onClick={()=>{setError("");setNotice("");}} aria-label={tr("关闭提示")}><X size={12}/></button></p>}
     </div>
-    {general&&<OperationPicker key={recipe??(p.downstream?"after:"+p.downstream.nodeId:"catalog")} {...p} initial={recipe} close={()=>{setRecipe(undefined);p.closeAdd();}} edit={edit} onAdded={(id,started)=>{setRecipe(undefined);p.closeAdd();p.onAdded(id,started);}}/>}
+    {general&&<OperationPicker key={recipe??(p.downstream?"after:"+p.downstream.nodeId:"catalog")} {...p} selected={p.addOpen?(p.operationSelected??p.selected):p.selected} initial={recipe} close={()=>{setRecipe(undefined);p.closeAdd();}} edit={edit} onAdded={(id,started)=>{setRecipe(undefined);p.closeAdd();p.onAdded(id,started);}}/>}
     {panel&&image&&<Modal title={panel.kind==="sources"?tr("图片来源"):panel.kind==="replace"?tr("替换图片"):panel.kind==="edit"?tr("AI 修改"):panel.kind==="compare"?tr("选择要使用的图片"):panel.kind==="scope"?tr("更新后续结果"):panel.kind==="result"?tr("处理结果"):tr("{name} · 图片版本",{name:image.label})} close={close} wide className="canvas-action-modal">
       {panel.kind==="sources"&&<><ResultSources key={panel.assetId} assetId={panel.assetId} snapshot={p.snapshot}/><footer><button type="button" onClick={close}>{tr("返回画布")}</button></footer></>}
       {panel.kind==="replace"&&<Replacement key={image.id} image={image} images={images} assets={p.snapshot.assets} upload={p.upload} busy={saving} close={close} use={id=>void use(image,id)}/>}

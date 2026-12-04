@@ -1,4 +1,7 @@
 export const enGallery:Record<string,string>={
+  '对话最多引用 {limit} 张图片，请减少选择后再引用。':'Chat supports at most {limit} images. Reduce the selection before quoting.',
+  '所选图片已变化，请关闭目录后重新选择素材。':'Selected images changed. Close this menu and select them again.',
+  '正在查看全部已选图片，其他筛选暂不应用。':'Showing every selection. Other filters are temporarily paused.',
   '图片暂不可用':'Image unavailable',
   '第 {page} 页':'Page {page}',
   '未标页码':'No page number',

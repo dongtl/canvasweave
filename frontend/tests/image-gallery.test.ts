@@ -4,6 +4,7 @@ import type {Asset, CanvasImageView, WorkflowNode} from '../src/generated/contra
 import {nodeGalleryImages, filterGalleryImages, gallerySelection, galleryImageKey, GALLERY_PREVIEW_COUNT} from '../src/image-gallery.ts';
 import {canvasNodeSize} from '../src/generated/canvas-layout.ts';
 import {operationBinding} from '../src/operation-recipes.ts';
+import {outputAssetIds} from '../src/node-model.ts';
 
 const asset=(id:string,extra:Partial<Asset>={}):Asset=>({id,taskId:'task',kind:'extracted',filename:`${id}.png`,mimeType:'image/png',url:`/files/${id}`,metadata:{},createdAt:'',version:1,...extra});
 const slot=(id:string,assetId:string,index:number,extra:Partial<CanvasImageView['current']>={}):CanvasImageView=>({id,nodeId:'extract',output:'images',index,label:id,current:{id:`v-${id}`,assetId,assetVersion:1,version:1,origin:'extracted',...extra},versions:[],candidateCount:0,pendingNodeIds:[]} as CanvasImageView);
@@ -51,4 +52,19 @@ test('a missing file and a changed file version invalidate selection even if the
   assert.equal(gallerySelection(missing,original.map(galleryImageKey)).staleCount,1);
   const revised=nodeGalleryImages('extract',[asset('a',{version:2})],[slot('one','a',0,{assetVersion:2})],[]);
   assert.equal(gallerySelection(revised,original.map(galleryImageKey)).staleCount,1);
+});
+
+test('selected-only reveals every selection while other filters are temporarily suspended',()=>{
+  const items=nodeGalleryImages('extract',[asset('a',{sourceId:'doc',page:1}),asset('b',{sourceId:'other',page:2})],[slot('a','a',0),slot('b','b',1)],[]);
+  const filter={source:'doc',page:'2',query:'missing-name',selectedOnly:true};
+  assert.deepEqual(filterGalleryImages(items,filter,items.map(galleryImageKey)).map(i=>i.asset.id),['a','b']);
+  assert.deepEqual(filterGalleryImages(items,{...filter,selectedOnly:false},items.map(galleryImageKey)),[]);
+});
+test('legacy result discovery preserves repeated output occurrences for gallery identity',()=>{
+  const output={images:[{assetId:'a'},{assetId:'b'},{assetId:'a'}]};
+  const ids=outputAssetIds(output,{preserveDuplicates:true});
+  const items=nodeGalleryImages('legacy',[asset('a'),asset('b')],[],ids);
+  assert.deepEqual(items.map(i=>i.asset.id),['a','b','a']);
+  assert.equal(new Set(items.map(galleryImageKey)).size,3);
+  assert.deepEqual(outputAssetIds(output),['a','b'],'existing set-based callers keep their contract');
 });

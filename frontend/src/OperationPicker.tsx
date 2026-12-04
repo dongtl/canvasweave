@@ -15,6 +15,7 @@ import type { CanvasImageView, NodeDefinition, WorkflowNode } from "./generated/
 import "./OperationPicker.css";
 
 const categoryLabels=localizedRecord({common:"常用操作",preparation:"素材准备",creation:"创作与修改",delivery:"整理与交付",advanced:"高级流程",compatible:"可接续操作",all:"全部操作"});
+const changedImages=(selected:CanvasImageView[],images:CanvasImageView[])=>selected.some(old=>!images.some(now=>now.id===old.id&&now.current.id===old.current.id&&now.current.assetId===old.current.assetId&&now.current.assetVersion===old.current.assetVersion&&now.current.version===old.current.version));
 
 
 type Option = {recipe:Recipe; definition:NodeDefinition};
@@ -37,6 +38,7 @@ function advanced(definition:NodeDefinition):Option {
 }
 export function OperationPicker(props:Props) {
   useLocale();
+  const selectedChanged=changedImages(props.selected,props.snapshot.canvasImages??[]);
   const options:Option[]=recipes.flatMap(recipe=>{
     const definition=props.definitions.filter(d=>d.type===recipe.type).sort((a,b)=>b.version-a.version)[0];
     return definition?[{recipe,definition}]:[];
@@ -54,11 +56,12 @@ export function OperationPicker(props:Props) {
   return <Modal title={props.downstream?tr("添加下一步"):tr("添加操作")} close={props.close} wide className="operation-modal">
     {props.downstream&&<div className="downstream-banner"><GitBranch size={17}/><div><strong>{source?tr("接在「{name}」之后",{name:source.data.label}):tr("来源节点已移除，无法添加下一步。")}</strong><small>{tr("选择操作后自动关联输出；有多种结果时再选择。")}</small></div></div>}
     <div className="operation-search"><Search size={16}/><input aria-label={tr("搜索操作")} placeholder={tr("想做什么？搜索名称或用途")} value={query} onChange={e=>setQuery(e.target.value)}/><span>{props.downstream?tr("自动关联前一步"):tr("已选 {count} 张图片",{count:props.selected.length})}</span></div>
+    {selectedChanged&&<p className="downstream-warning" role="alert">{tr('所选图片已变化，请关闭目录后重新选择素材。')}</p>}
     {props.loading?<p role="status" className="action-empty">{tr("正在读取操作目录…")}</p>:props.catalogError?<p role="alert" className="action-empty">{props.catalogError} <button onClick={props.reload}>{tr("重新加载")}</button></p>:
     <div className="operation-browser"><nav aria-label={tr("操作分类")}>{(props.downstream?["compatible","all"]:["common","preparation","creation","delivery","advanced"]).map(name=><button key={name} className={category===name?"active":""} onClick={()=>setCategory(name)}>{categoryLabels[name as keyof typeof categoryLabels]}</button>)}</nav>
     <div className="operation-list">{shown.map(item=><button key={item.recipe.id} disabled={!compatible(item)} className={option?.recipe.id===item.recipe.id?"active":""} onClick={()=>setChoice(item.recipe.id)}><Icon id={item.recipe.id}/><span><strong>{item.recipe.title}</strong><small>{compatible(item)?item.recipe.description:tr("无法直接使用前一步的结果")}</small></span><em>{tr(item.recipe.mode)}</em></button>)}{!shown.length&&<p>{tr("没有匹配的操作。请更换关键词或分类。")}</p>}</div>
     {option&&<article className="operation-detail"><Icon id={option.recipe.id}/><h3>{option.recipe.title}</h3><p>{option.recipe.description}</p><h4>{tr("需要什么")}</h4><p>{option.recipe.inputs}</p><h4>{tr("会得到什么")}</h4><p>{option.recipe.outputs}</p><span className="action-badge">{option.recipe.mode==="AI"?tr("运行时调用模型"):option.recipe.mode==="本地"?tr("在本地处理"):tr("按服务端定义运行")}</span></article>}</div>}
-    <footer><button onClick={props.close}>{tr("取消")}</button><button className="primary" disabled={!option||!compatible(option)||props.loading||!!props.catalogError} onClick={()=>{setChoice(option!.recipe.id);setSetup(true);}}>{tr("下一步：确认素材与要求")} <ChevronRight size={14}/></button></footer>
+    <footer><button onClick={props.close}>{tr("取消")}</button><button className="primary" disabled={!option||!compatible(option)||props.loading||!!props.catalogError||selectedChanged} onClick={()=>{setChoice(option!.recipe.id);setSetup(true);}}>{tr("下一步：确认素材与要求")} <ChevronRight size={14}/></button></footer>
   </Modal>;
 }
 
@@ -107,7 +110,7 @@ function Setup({option,back,...props}:Props & {option:Option; back():void}) {
   const associatedCount=automaticArray?(choice?.count??(primaryImages.length||undefined)):undefined;
   const referenceLimit=field&&typeof schema[field]?.maxItems==="number"?schema[field].maxItems as number:undefined;
   const tooMany=referenceLimit!==undefined&&associatedCount!==undefined&&associatedCount+picked.length>referenceLimit;
-  const stale=preview.some(old=>!images.some(i=>i.id===old.id&&i.current.assetId===old.current.assetId&&i.current.assetVersion===old.current.assetVersion));
+  const stale=changedImages([...preview,...picked],images);
   function refreshPreview(){
     setPreviewImages(images);
     setPicked(old=>old.flatMap(p=>images.filter(i=>i.id===p.id)));

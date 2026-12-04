@@ -127,8 +127,8 @@ export const fieldLabels: Record<string, string> = localizedRecord({
   references: "参考素材",
   preserveReference: "保留参考外观",
 });
-export function outputAssetIds(output: unknown): string[] {
-  const ids = new Set<string>();
+export function outputAssetIds(output: unknown,options:{preserveDuplicates?:boolean}={}): string[] {
+  const ids:string[] = [];
   const visit = (value: unknown) => {
     if (Array.isArray(value)) {
       value.forEach(visit);
@@ -136,12 +136,12 @@ export function outputAssetIds(output: unknown): string[] {
     }
     if (value && typeof value === "object") {
       const object = value as Record<string, unknown>;
-      if (typeof object.assetId === "string") ids.add(object.assetId);
+      if (typeof object.assetId === "string") ids.push(object.assetId);
       Object.values(object).forEach(visit);
     }
   };
   visit(output);
-  return [...ids];
+  return options.preserveDuplicates?ids:[...new Set(ids)];
 }
 export function outputSummary(output: unknown): string {
   if (typeof output === "string") return output;

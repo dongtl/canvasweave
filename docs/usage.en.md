@@ -38,7 +38,7 @@ Multi-image nodes show the first four images in their original output order. Cho
 
 Filter by source file, page or filename. Click an image to enlarge it, use the left/right arrows to browse, and press Esc to return to the grid; another Esc closes the gallery. Missing page numbers and unavailable images are identified explicitly. Lists load 24 images at a time; choose **Load more images** to continue.
 
-Select images, then choose **Reference in chat** to place them in the composer, or **Use for next step** to open the operation picker with those exact images. Selection order is preserved. Browsing, filtering and selection do not run models; execution still requires submission. Replaced or deleted versions must be reviewed and removed from the selection before continuing. Legacy outputs without a canvas slot can be quoted individually.
+Select images and use **Selected only** to review the entire selection. Other filters pause until this mode is turned off. **Reference in chat** places up to 100 images in the composer; **Use for next step** opens the operation picker with those exact images. Cancelling that picker preserves your earlier chat draft. Selection order is preserved. Browsing, filtering and selection do not run models; execution still requires submission. Replaced or deleted versions must be reviewed and removed from the selection before continuing. Legacy outputs without a canvas slot can be quoted individually.
 
 Reopening the same node remembers filters, selections, loaded count and scroll position for the current page session. On phones, the gallery fills the screen and keeps its actions at the bottom.
 

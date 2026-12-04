@@ -3,6 +3,8 @@ import {CANVAS_IMAGE_PREVIEW_COUNT} from './generated/canvas-layout.ts';
 
 export const GALLERY_PREVIEW_COUNT=CANVAS_IMAGE_PREVIEW_COUNT;
 export const GALLERY_BATCH_SIZE=24;
+// The API admits at most 100 canvasContext entries per chat request.
+export const GALLERY_CHAT_LIMIT=100;
 export interface GalleryImage {
   nodeId:string;
   index:number;
@@ -54,6 +56,7 @@ export function gallerySelection(items:GalleryImage[],keys:readonly string[]):{i
 export function filterGalleryImages(items:GalleryImage[],filter:GalleryFilter,selected:readonly string[]):GalleryImage[] {
   const query=filter.query.trim().toLocaleLowerCase();
   const keys=new Set(selected);
+  if(filter.selectedOnly)return items.filter(item=>keys.has(galleryImageKey(item)));
   return items.filter(item=>(!filter.source||(item.source?.id??item.asset.sourceId??'')===filter.source)&&
     (!filter.page||(filter.page==='unknown'?item.asset.page==null:String(item.asset.page)===filter.page))&&
     (!filter.selectedOnly||keys.has(galleryImageKey(item)))&&

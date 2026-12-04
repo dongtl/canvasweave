@@ -4,7 +4,7 @@ import {Modal} from './dialogs';
 import {ImageThumbnail} from './ImageThumbnail';
 import {useLocale} from './i18n-react';
 import {t as tr} from './i18n';
-import {GALLERY_BATCH_SIZE,filterGalleryImages,galleryImageKey,gallerySelection,type GalleryImage,type GalleryState} from './image-gallery';
+import {GALLERY_BATCH_SIZE,GALLERY_CHAT_LIMIT,filterGalleryImages,galleryImageKey,gallerySelection,type GalleryImage,type GalleryState} from './image-gallery';
 import './ImageGallery.css';
 
 interface Props {
@@ -20,7 +20,7 @@ export function ImageGallery(p:Props) {
   const [state,setState]=useState(p.initial),[activeKey,setActiveKey]=useState(()=>{const item=p.initialAssetId&&p.items.find(i=>i.asset.id===p.initialAssetId);return item?galleryImageKey(item):undefined;});
   const [broken,setBroken]=useState<Set<string>>(()=>new Set()),[error,setError]=useState('');
   const scroll=useRef(p.initial.scrollTop),body=useRef<HTMLDivElement>(null),stateRef=useRef(state),rememberRef=useRef(p.remember);
-  const previewBack=useRef<HTMLButtonElement>(null),lastPreview=useRef(0);
+  const previewBack=useRef<HTMLButtonElement>(null),lastPreview=useRef(0),revealPreview=useRef(false);
   stateRef.current=state;rememberRef.current=p.remember;
   useEffect(()=>{rememberRef.current({...state,scrollTop:scroll.current});},[state]);
   const items=useMemo(()=>p.items.map(i=>broken.has(galleryImageKey(i))?{...i,available:false}:i),[p.items,broken]);
@@ -35,7 +35,12 @@ export function ImageGallery(p:Props) {
   const outdatedPage=!!state.page&&(state.page==='unknown'?!unknownPage:!pages.includes(Number(state.page)));
   useLayoutEffect(()=>{
     if(activeKey){previewBack.current?.focus({preventScroll:true});return;}
-    if(body.current){body.current.scrollTop=scroll.current;body.current.querySelector<HTMLButtonElement>(`[data-gallery-index="${lastPreview.current}"] .gallery-thumbnail`)?.focus({preventScroll:true});}
+    if(body.current){
+      body.current.scrollTop=scroll.current;
+      const thumbnail=body.current.querySelector<HTMLButtonElement>(`[data-gallery-index="${lastPreview.current}"] .gallery-thumbnail`);
+      thumbnail?.focus({preventScroll:true});
+      if(revealPreview.current&&thumbnail){thumbnail.scrollIntoView({block:'nearest'});scroll.current=body.current.scrollTop;revealPreview.current=false;}
+    }
   },[activeKey]);
   useEffect(()=>{if(activeKey&&!active){setActiveKey(undefined);setError(tr('图片列表已更新，请重新选择要查看的图片。'));}},[activeKey,active]);
   function remember(){p.remember({...stateRef.current,scrollTop:scroll.current});}
@@ -43,18 +48,24 @@ export function ImageGallery(p:Props) {
   function back(){setActiveKey(undefined);}
   function filter(change:Partial<GalleryState>){scroll.current=0;if(body.current)body.current.scrollTop=0;setState(old=>({...old,...change,loaded:GALLERY_BATCH_SIZE,scrollTop:0}));}
   function toggle(item:GalleryImage){if(!item.available)return;const key=galleryImageKey(item);setError('');setState(old=>({...old,selected:old.selected.includes(key)?old.selected.filter(i=>i!==key):[...old.selected,key]}));}
-  function preview(item:GalleryImage){lastPreview.current=items.indexOf(item)+1;setError('');setActiveKey(galleryImageKey(item));}
+  function preview(item:GalleryImage){
+    lastPreview.current=items.indexOf(item)+1;
+    const needed=Math.ceil((filtered.indexOf(item)+1)/GALLERY_BATCH_SIZE)*GALLERY_BATCH_SIZE;
+    if(needed>state.loaded){revealPreview.current=true;setState(old=>({...old,loaded:Math.max(old.loaded,needed)}));}
+    setError('');setActiveKey(galleryImageKey(item));
+  }
   function move(delta:number){const next=filtered[position+delta];if(next)preview(next);}
   function keyboard(event:KeyboardEvent){
     if(!activeKey||event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement||event.target instanceof HTMLTextAreaElement)return;
     if(event.key==='ArrowLeft'||event.key==='ArrowRight'){event.preventDefault();event.stopPropagation();move(event.key==='ArrowLeft'?-1:1);}
   }
   function use(mode:'chat'|'operation'){
-    if(selection.staleCount||!selection.items.length)return;
+    if(selection.staleCount||!selection.items.length||(mode==='chat'&&state.selected.length>GALLERY_CHAT_LIMIT))return;
     try{remember();p.use(selection.items,mode);}catch(e){setError((e as Error).message);}
   }
   const canOperate=selection.items.every(i=>i.view);
   const canQuote=canOperate||selection.items.length===1;
+  const chatLimit=state.selected.length>GALLERY_CHAT_LIMIT;
   return <Modal title={tr('全部图片 · {name}',{name:p.title})} close={close} onEscape={activeKey?back:close} className="image-gallery">
     <div className="image-gallery-shell" onKeyDown={keyboard}>
       {active?<>
@@ -68,11 +79,12 @@ export function ImageGallery(p:Props) {
       </>:<>
         <div className="gallery-description"><span><Images size={16}/>{tr('共 {count} 张图片',{count:items.length})}</span><span>{tr('按原始顺序展示，勾选后可引用或继续创作。')}</span></div>
         <div className="gallery-filters">
-          <label className="gallery-search"><Search size={16}/><input autoFocus aria-label={tr('搜索图片或文件名')} placeholder={tr('搜索图片或文件名')} value={state.query} onChange={e=>filter({query:e.target.value})}/></label>
-          <select aria-label={tr('来源文件筛选')} value={state.source} onChange={e=>filter({source:e.target.value,page:''})}><option value="">{tr('所有来源')}</option>{outdatedSource&&<option value={state.source}>{tr('来源已移除')}</option>}{sourceOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>
-          <select aria-label={tr('页码筛选')} value={state.page} onChange={e=>filter({page:e.target.value})}><option value="">{tr('所有页码')}</option>{outdatedPage&&<option value={state.page}>{tr('页码已移除')}</option>}{pages.map(page=><option key={page} value={String(page)}>{tr('第 {page} 页',{page})}</option>)}{unknownPage&&<option value="unknown">{tr('未标页码')}</option>}</select>
+          <label className="gallery-search"><Search size={16}/><input autoFocus disabled={state.selectedOnly} aria-label={tr('搜索图片或文件名')} placeholder={tr('搜索图片或文件名')} value={state.query} onChange={e=>filter({query:e.target.value})}/></label>
+          <select disabled={state.selectedOnly} aria-label={tr('来源文件筛选')} value={state.source} onChange={e=>filter({source:e.target.value,page:''})}><option value="">{tr('所有来源')}</option>{outdatedSource&&<option value={state.source}>{tr('来源已移除')}</option>}{sourceOptions.map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>
+          <select disabled={state.selectedOnly} aria-label={tr('页码筛选')} value={state.page} onChange={e=>filter({page:e.target.value})}><option value="">{tr('所有页码')}</option>{outdatedPage&&<option value={state.page}>{tr('页码已移除')}</option>}{pages.map(page=><option key={page} value={String(page)}>{tr('第 {page} 页',{page})}</option>)}{unknownPage&&<option value="unknown">{tr('未标页码')}</option>}</select>
           <button aria-pressed={state.selectedOnly} onClick={()=>filter({selectedOnly:!state.selectedOnly})}>{state.selectedOnly&&<Check size={14}/>} {tr('仅看已选')} ({state.selected.length})</button>
           {(state.source||state.page||state.query||state.selectedOnly)&&<button onClick={()=>filter({source:'',page:'',query:'',selectedOnly:false})}>{tr('重置筛选')}</button>}
+          {state.selectedOnly&&<small className="gallery-filter-note">{tr('正在查看全部已选图片，其他筛选暂不应用。')}</small>}
         </div>
         <div className="gallery-scroll" ref={body} onScroll={e=>{scroll.current=e.currentTarget.scrollTop;}}>
           {!filtered.length?<div className="gallery-empty"><Images size={34}/><h3>{tr(items.length?'没有符合筛选的图片':'这里还没有图片')}</h3><p>{tr(items.length?'试试调整筛选，或取消仅看已选。':'节点产出图片后，可以在这里查看。')}</p></div>:
@@ -88,8 +100,9 @@ export function ImageGallery(p:Props) {
       </>}
       {selection.staleCount>0&&<div className="gallery-warning" role="alert">{tr('{count} 项选择已失效或图片不可用，请确认后继续。',{count:selection.staleCount})}<button onClick={()=>setState(old=>({...old,selected:selection.items.map(galleryImageKey)}))}>{tr('移除失效选择')}</button></div>}
       {error&&<p className="gallery-error" role="alert">{error}</p>}
+      {chatLimit&&<p className="gallery-warning" role="status">{tr('对话最多引用 {limit} 张图片，请减少选择后再引用。',{limit:GALLERY_CHAT_LIMIT})}</p>}
       {!canOperate&&selection.items.length>0&&<p className="gallery-error">{tr('这些旧版结果尚未关联画布位置，可逐张引用到对话。')}</p>}
-      <footer className="gallery-footer"><div><strong>{tr('已选择 {count} 张图片',{count:state.selected.length})}</strong>{state.selected.length>0&&<button onClick={()=>setState(old=>({...old,selected:[]}))}>{tr('清空选择')}</button>}</div><div><button disabled={p.busy||!selection.items.length||!!selection.staleCount||!canQuote} onClick={()=>use('chat')}>{tr('引用到对话')}</button><button className="primary" disabled={p.busy||!selection.items.length||!!selection.staleCount||!canOperate} onClick={()=>use('operation')}>{tr('用于下一步')}<ChevronRight size={15}/></button></div></footer>
+      <footer className="gallery-footer"><div><strong>{tr('已选择 {count} 张图片',{count:state.selected.length})}</strong>{state.selected.length>0&&<button onClick={()=>setState(old=>({...old,selected:[]}))}>{tr('清空选择')}</button>}</div><div><button disabled={p.busy||!selection.items.length||!!selection.staleCount||!canQuote||chatLimit} onClick={()=>use('chat')}>{tr('引用到对话')}</button><button className="primary" disabled={p.busy||!selection.items.length||!!selection.staleCount||!canOperate} onClick={()=>use('operation')}>{tr('用于下一步')}<ChevronRight size={15}/></button></div></footer>
     </div>
   </Modal>;
 }

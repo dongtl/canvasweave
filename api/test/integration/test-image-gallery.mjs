@@ -26,7 +26,10 @@ try{
   browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{})});
   page=await browser.newPage({viewport:{width:1440,height:1000}});
   page.on('pageerror',e=>errors.push(e.message));
-  await page.addInitScript(()=>localStorage.setItem('canvasweave:locale','en'));
+  await page.addInitScript(()=>{
+    localStorage.setItem('canvasweave:locale','en');window.galleryKeyEvents=[];
+    for(const type of ['keydown','cancel'])document.addEventListener(type,event=>{if(type==='keydown'&&event.key!=='Escape')return;const record={type,cancelable:event.cancelable,preview:!!document.querySelector('.gallery-preview'),focus:document.activeElement.tagName};window.galleryKeyEvents.push(record);queueMicrotask(()=>{record.prevented=event.defaultPrevented;});},true);
+  });
   await page.route('**/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
     if(req.method()!=='GET'){
@@ -43,8 +46,17 @@ try{
   await page.goto(`${url}/?task=${task.id}`);
   const node=page.locator('article[data-node-id="extract"]');
   await node.waitFor();
+  assert.equal(await node.locator('.canvas-node-form select option').count(),0,'folded node fields must not mount the asset catalog');
+  await node.locator('.canvas-node-form summary').click();
+  await page.waitForFunction(()=>document.querySelectorAll('article[data-node-id="extract"] .canvas-node-form select option').length>=120);
+  assert.ok(await node.locator('.canvas-node-form select option').count()>=120);
+  await node.locator('.canvas-node-form summary').click();
+  await page.waitForFunction(()=>document.querySelectorAll('article[data-node-id="extract"] .canvas-node-form select option').length===0);
+  assert.equal(await node.locator('.canvas-node-form select option').count(),0);
   assert.equal(await node.locator('.image-slot').count(),4);
   assert.ok((await node.boundingBox()).height<650,'bounded card height');
+  await node.locator('.image-slot').nth(3).click();
+  await page.getByRole('textbox',{name:'Describe your requirements to the assistant',exact:true}).fill('Existing draft referring to image 3.');
   const canvasBefore=await node.boundingBox();
   await node.getByRole('button',{name:'View all images',exact:true}).click({timeout:5000});
   const gallery=()=>page.getByRole('dialog',{name:/All images/});
@@ -52,6 +64,13 @@ try{
   const tile=index=>gallery().locator(`[data-gallery-index="${index}"]`);
   const selectedCount=()=>gallery().locator('.gallery-footer strong').innerText();
   assert.equal(await gallery().getByRole('listitem').count(),24,'only first batch mounted');
+  await tile(24).getByRole('button',{name:'Preview image 24',exact:true}).click();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Escape');
+  assert.equal(await gallery().getByRole('listitem').count(),48,'returning across a batch boundary includes the current image');
+  assert.ok(await tile(25).getByRole('button',{name:'Preview image 25',exact:true}).evaluate(el=>el===document.activeElement),'focus follows the current image');
+  await gallery().getByLabel('Filter by page').selectOption('1');
+  await gallery().getByLabel('Filter by page').selectOption('');
   await tile(2).getByRole('checkbox').check();
   await gallery().getByRole('button',{name:'Load more images',exact:true}).click();
   assert.equal(await gallery().getByRole('listitem').count(),48);
@@ -61,9 +80,10 @@ try{
   await gallery().getByLabel('Filter by page').selectOption('10');
   assert.equal(await gallery().getByRole('listitem').count(),3);
   await gallery().getByRole('button',{name:/Selected only/}).click();
-  assert.equal(await gallery().getByRole('listitem').count(),1,'hidden selection retained');
-  await gallery().getByLabel('Filter by page').selectOption('');
-  assert.equal(await gallery().getByRole('listitem').count(),2);
+  assert.equal(await gallery().getByRole('listitem').count(),2,'all hidden selections are recoverable');
+  assert.ok(await gallery().getByLabel('Filter by page').isDisabled());
+  await gallery().getByRole('button',{name:/Selected only/}).click();
+  assert.equal(await gallery().getByRole('listitem').count(),3,'normal filters resume');
   await gallery().getByRole('button',{name:'Reset filters',exact:true}).click();
   await gallery().getByLabel('Filter by page').selectOption('unknown');
   assert.equal(await gallery().getByRole('listitem').count(),1);
@@ -108,6 +128,8 @@ try{
   const picked=page.locator('dialog[open] .picked-images img');
   assert.deepEqual(await picked.evaluateAll(imgs=>imgs.map(i=>new URL(i.src).pathname)),['/api/assets/1/file','/api/assets/29/file']);
   await page.locator('dialog[open]').getByRole('button',{name:'Close',exact:true}).click();
+  assert.match(await page.locator('.chat-composer .canvas-context').innerText(),/image-3\.png/,'cancelling an operation preserves prior draft references');
+  assert.equal(await page.getByRole('textbox',{name:'Describe your requirements to the assistant',exact:true}).inputValue(),'Existing draft referring to image 3.');
   assert.equal(writes.length,0);
   await node.getByRole('button',{name:'View all images',exact:true}).click();
   await gallery().getByRole('button',{name:'Reference in chat',exact:true}).click();
@@ -121,7 +143,13 @@ try{
   assert.deepEqual(writes[0].body.contextRefs,[{assetId:'1',version:1},{assetId:'29',version:1}]);
   assert.deepEqual(writes[0].body.canvasContext.map(i=>[i.contentId,i.assetId,i.version]),[[snapshot.canvasImages[1].id,'1',1],[snapshot.canvasImages[29].id,'29',1]]);
   await node.getByRole('button',{name:'View all images',exact:true}).click();
+  await gallery().getByRole('button',{name:'Use for next step',exact:true}).click();
   snapshot={...snapshot,assets:[...snapshot.assets,asset('replacement',{version:2})],canvasImages:snapshot.canvasImages.map((i,index)=>index===1?{...i,current:{...i.current,id:'new-version',assetId:'replacement',assetVersion:2,version:2}}:i)};
+  await operation.getByRole('alert').filter({hasText:/Selected images changed/}).waitFor({timeout:7000});
+  assert.match(await operation.locator('.operation-search span').innerText(),/2/,'operation inputs stay captured across refresh');
+  assert.ok(await operation.getByRole('button',{name:'Next: confirm assets and instructions',exact:true}).isDisabled());
+  await operation.getByRole('button',{name:'Close',exact:true}).click();
+  await node.getByRole('button',{name:'View all images',exact:true}).click();
   await gallery().getByRole('alert').filter({hasText:/1 selections changed/}).waitFor({timeout:7000});
   assert.ok(await gallery().getByRole('button',{name:'Reference in chat',exact:true}).isDisabled());
   await gallery().getByRole('button',{name:'Remove invalid selections',exact:true}).click();
@@ -130,6 +158,17 @@ try{
   await page.waitForFunction(()=>!document.querySelector('dialog.image-gallery[open]'));
   await node.getByRole('button',{name:'View all images',exact:true}).click();
   assert.match(await selectedCount(),/0/,'project selection must not leak');
+  while(await gallery().getByRole('button',{name:'Load more images',exact:true}).count())await gallery().getByRole('button',{name:'Load more images',exact:true}).click();
+  await gallery().locator('.gallery-check input').evaluateAll(inputs=>inputs.filter(el=>el.closest('[data-gallery-index]').dataset.galleryIndex!=='24').slice(0,100).forEach(el=>el.click()));
+  assert.match(await selectedCount(),/100/);
+  assert.ok(await gallery().getByRole('button',{name:'Reference in chat',exact:true}).isEnabled(),'100 references are supported');
+  await tile(102).getByRole('checkbox').check();
+  assert.match(await selectedCount(),/101/);
+  assert.ok(await gallery().getByRole('button',{name:'Reference in chat',exact:true}).isDisabled(),'101 references must stay in the gallery');
+  assert.ok(await gallery().getByText(/Chat supports at most 100 images/).isVisible());
+  await gallery().getByRole('button',{name:'Clear selection',exact:true}).click();
+  await gallery().getByLabel('Filter by page').selectOption('1');
+  await gallery().getByLabel('Filter by page').selectOption('');
   await page.setViewportSize({width:390,height:844});
   const mobileBox=await gallery().boundingBox();
   assert.equal(mobileBox.width,390);assert.equal(mobileBox.height,844);
@@ -150,5 +189,7 @@ try{
   console.log('Gallery browser regression passed; no model calls.');
 }catch(error){
   if(page)await page.screenshot({path:join(artifacts,'failure.png')}).catch(()=>{});
+  if(page)console.error('Key events:',await page.evaluate(()=>window.galleryKeyEvents).catch(()=>[]));
+  if(page)console.error('Dialog state:',await page.evaluate(()=>{const el=document.querySelector('dialog.image-gallery');return {exists:!!el,open:el?.open,preview:!!document.querySelector('.gallery-preview')};}).catch(()=>({})));
   console.error(error);process.exitCode=1;
 }finally{await browser?.close();await vite?.close();}

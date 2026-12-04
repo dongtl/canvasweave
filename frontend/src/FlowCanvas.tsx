@@ -106,6 +106,7 @@ const Business = createContext<Props | null>(null);
 
 function NodeForm() {
   useLocale();
+  const [expanded,setExpanded]=useState(false);
   const business = useContext(Business)!;
   const { node } = useNodeRender();
   const value = business.graph.nodes.find((item) => item.id === node.id);
@@ -127,8 +128,9 @@ function NodeForm() {
       className="canvas-node-form"
       onMouseDown={(event) => event.stopPropagation()}
     >
-      <details>
+      <details onToggle={event=>setExpanded(event.currentTarget.open)}>
       <summary>{tr("快速编辑")}</summary>
+      {expanded&&<>
       <Field<string> name="label">
         {({ field }) => (
           <input
@@ -193,6 +195,7 @@ function NodeForm() {
           <button type="button" onClick={() => business.onEdit(value)}>{tr("选择其他节点输出与分支")}</button>
         </div>
       )}
+      </>}
       </details>
     </div>
   );
@@ -242,7 +245,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
   );
   const execution = nodeExecution(node.id, business.graph, business.nodeRuns, business.runs);
   const lastRun = execution.record;
-  const outputIds = outputAssetIds(lastRun?.outputs);
+  const outputIds = outputAssetIds(lastRun?.outputs,{preserveDuplicates:true});
   const gallery = nodeGalleryImages(node.id,business.assets,business.images,outputIds);
   const outputImages = gallery.map(item=>item.asset);
   const slots = gallery.flatMap(item=>item.view?[item.view]:[]);

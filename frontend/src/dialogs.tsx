@@ -25,7 +25,9 @@ export function Modal({ title, children, close, onEscape, wide = false, classNam
     useEffect(() => {
         ref.current?.showModal();
     }, []);
-    return (<dialog ref={ref} className={`modal ${wide ? "wide" : ""} ${className}`} aria-label={title} onCancel={event => { event.preventDefault(); (onEscape??close)(); }}>
+    return (<dialog ref={ref} className={`modal ${wide ? "wide" : ""} ${className}`} aria-label={title} onKeyDown={event=>{
+        if(onEscape&&event.key==='Escape'&&!event.nativeEvent.isComposing){event.preventDefault();event.stopPropagation();if(!event.repeat)onEscape();}
+    }} onCancel={event => { event.preventDefault(); (onEscape??close)(); }}>
       <header>
         <strong>{title}</strong>
         <LanguageSwitcher/>
