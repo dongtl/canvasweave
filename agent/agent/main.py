@@ -132,9 +132,15 @@ def model_catalog(x_internal_token: str | None = Header(default=None)):
 @app.post('/v1/models/resolve')
 def resolve_models(body: dict, x_internal_token: str | None = Header(default=None)):
     registry = resource_runtime(x_internal_token).models
-    if set(body) - {'bindings', 'required', 'expectedRevision'}:
+    if set(body) - {'bindings', 'required', 'expectedRevision', 'bindingVersion'}:
         raise ModelConfigurationError('Only registered model choices are accepted')
-    return registry.resolve(body.get('bindings'), body.get('required'), body.get('expectedRevision'))
+    return registry.resolve(body.get('bindings'), body.get('required'), body.get('expectedRevision'), body.get('bindingVersion', 0))
+
+
+@app.post('/v1/models/check')
+def check_model(body: dict, x_internal_token: str | None = Header(default=None)):
+    from .model_checks import run_model_check
+    return run_model_check(resource_runtime(x_internal_token).models, body)
 
 
 @app.get('/v1/agent-resources')

@@ -591,7 +591,10 @@ class AgentRuntime:
         if self.model is None:
             raise ValueError("Text model is not configured")
         started = perf_counter()
-        event('model.start', 'Text model invocation started', model=self.settings.text_model)
+        bundle = active_bundle.get()
+        scoped = bundle if bundle is not None and bundle.owner is self else None
+        model_name = (scoped.snapshot['profiles'].get('main') or {}).get('model') if scoped else self.settings.text_model
+        event('model.start', 'Text model invocation started', model=model_name)
         system_prompt = ("You edit the current versioned workflow graph. Read its latest state, revision and node definitions first. "
                          "Use atomic patch, binding and port tools for edits. Validate references and never rerun unknown paid submissions. "
                          "Use only registered node types. On a revision conflict, reread before deciding any edit. "
@@ -611,12 +614,13 @@ class AgentRuntime:
             checkpointer=self.checkpointer, system_prompt=system_prompt)
         try:
             result = agent.invoke({"messages":[{"role":"user","content":content}]},
-                                  config={"configurable":{"thread_id":task_id + ":" + (thread_key or run_id)},"recursion_limit":20})
+                                  config={"configurable":{"thread_id":task_id + ":" + (thread_key or run_id) +
+                                      (':' + scoped.session_key if scoped else '')},"recursion_limit":20})
         except Exception as exc:
             event('model.failed', 'Text model invocation failed', level='error', error=exc,
-                  model=self.settings.text_model, duration_ms=round((perf_counter()-started)*1000))
+                  model=model_name, duration_ms=round((perf_counter()-started)*1000))
             raise
-        event('model.finished', 'Text model invocation finished', model=self.settings.text_model,
+        event('model.finished', 'Text model invocation finished', model=model_name,
               duration_ms=round((perf_counter()-started)*1000))
         text = result["messages"][-1].content
         return text if isinstance(text, str) else json.dumps(text, ensure_ascii=False)

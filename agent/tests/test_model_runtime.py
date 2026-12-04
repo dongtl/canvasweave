@@ -142,14 +142,16 @@ class ModelRuntimeTests(unittest.TestCase):
         self.assertIn('data:image/jpeg;base64,', str(vision._seen[0]))
 
     def test_node_catalog_inside_run_uses_captured_image_model_limits_and_defaults(self):
-        from agent.node_definitions import list_definitions
+        from agent.node_definitions import list_definitions, get_definition
         registry, _ = self.setup_registry()
         bundle = build_model_bundle(registry, registry.resolve(required=['imageGenerate']), checkpointer=MemorySaver(),
             api=SimpleNamespace(), ensure_running=lambda: None, emit=lambda e: None)
         with bundle, activate_bundle(bundle):
             definition = next(d for d in list_definitions() if d['type'] == 'image.generate')
+            effective = get_definition('image.generate', 1)
         self.assertEqual(definition['capabilities']['imageConstraints']['maxReferenceImages'], 4)
         self.assertEqual(definition['defaults']['config']['size'], '1024x1024')
+        self.assertEqual(effective['defaults']['config']['size'], '1024x1024')
 
     def test_legacy_manual_generation_does_not_reuse_another_models_cached_image(self):
         from agent.executor import Executor
@@ -171,6 +173,36 @@ class ModelRuntimeTests(unittest.TestCase):
         with patch('agent.executor.layout_card', side_effect=lambda raw, *args: raw):
             Executor(api, image_model)._image('task', node, {'assets': assets}, None)
         self.assertEqual(calls, ['generated'])
+
+    def test_vision_node_receipt_keeps_asset_identity_version_and_original_hash(self):
+        from agent.v2 import V2Executor
+        from test_model_images import FIRST
+        from hashlib import sha256
+        registry,_=self.setup_registry();events=[]
+        api=SimpleNamespace(asset=lambda *args:FIRST,conversation_event=lambda task,run,event:events.append(event))
+        bundle=build_model_bundle(registry,registry.resolve(required=['vision']),checkpointer=MemorySaver(),api=api,
+            ensure_running=lambda:None,emit=lambda e:None,task_id='task',run_id='run',
+            client_factory=lambda profile,key:RecordingChatModel(identity=profile['model']))
+        with bundle:
+            bundle.v2_executor._execute_builtin({'id':'inspect','type':'llm'},{},
+                {'prompt':'Inspect','images':[{'assetId':'source','version':3}]},'task',
+                {'source':{'id':'source','version':3}},{},{})
+        identity=events[-1]['modelObservation']['images'][0]
+        self.assertEqual(identity['assetId'],'source');self.assertEqual(identity['version'],3)
+        self.assertEqual(identity['sourceHash'],sha256(FIRST).hexdigest())
+
+    def test_legacy_planner_does_not_replay_private_provider_history_after_model_switch(self):
+        registry,settings=self.setup_registry();models={}
+        def factory(profile,key):
+            result=RecordingChatModel(identity=profile['model']);models[profile['model']]=result;return result
+        runtime=AgentRuntime(settings,business=SimpleNamespace(),model_factory=factory)
+        self.addCleanup(runtime.close);runtime._tools=lambda *args:[]
+        for chosen in ('chat','chat-b'):
+            bundle=build_model_bundle(registry,registry.resolve({'main':chosen},['main']),checkpointer=runtime.checkpointer,
+                api=runtime.api,ensure_running=lambda:None,emit=lambda e:None,owner=runtime,client_factory=factory)
+            with bundle,activate_bundle(bundle):
+                runtime._invoke('task','Plan this','run-'+chosen,thread_key='shared-planner')
+        self.assertNotIn('old-provider-only',str(models['account-chat-b']._seen[0]))
 
 
 if __name__ == '__main__':

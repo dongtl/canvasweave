@@ -1,0 +1,168 @@
+import {createHash,randomUUID} from 'node:crypto';
+import type {Db} from './database.js';
+import {ApiError,object,nonempty} from './domain.js';
+import type {ExecuteRequest,Run,ModelPurpose,ModelBindings,ModelProfile,ModelCatalog,ModelSelectionSnapshot,ModelSettings,ModelCheckRequest,ModelCheck} from './contracts.js';
+import {executionNodeIds} from './conversation-state.js';
+
+export const modelPurposes:ModelPurpose[]=['main','vision','imageGenerate','imageEdit'];
+const profileKeys=new Set(['id','label','connectionId','connectionRevision','provider','mode','baseUrl','gateway','model','apiFlavor','revision','capabilitySource','capabilities','available']);
+const snapshotKeys=new Set(['schemaVersion','id','localOnly','catalogRevision','bindingVersion','bindings','profiles']);
+const hex=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const unavailable=()=>new ApiError(503,'MODEL_SERVICE_UNAVAILABLE','模型服务暂不可用，请检查 Agent 后重试；本次尚未提交模型任务。');
+const purposeForCheck={tools:'main',vision:'vision',generate:'imageGenerate',references:'imageGenerate',edit:'imageEdit'} as const;
+export const localModelSnapshot=():ModelSelectionSnapshot=>({schemaVersion:1,id:'local',localOnly:true,bindings:{},profiles:{}});
+
+function safeUrl(value:unknown):boolean{
+  if(typeof value!=='string'||value.length>2048)return false;
+  try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash;}catch{return false;}
+}
+function validBindings(value:unknown):value is ModelBindings{
+  return object(value)&&Object.keys(value).every(p=>modelPurposes.includes(p as ModelPurpose))&&
+    modelPurposes.every(p=>value[p]===null||nonempty(value[p],128));
+}
+function validProfile(value:unknown,withAvailability=false):value is ModelProfile{
+  return object(value)&&Object.keys(value).every(k=>profileKeys.has(k))&&
+    ['id','label','connectionId','provider','model','apiFlavor','capabilitySource'].every(k=>nonempty(value[k],200))&&
+    hex(value.connectionRevision)&&hex(value.revision)&&['direct','gateway'].includes(String(value.mode))&&safeUrl(value.baseUrl)&&
+    object(value.gateway)&&Object.keys(value.gateway).every(k=>['type','version','singleSubmission'].includes(k))&&object(value.capabilities)&&
+    Object.keys(value.capabilities).every(k=>['tools','vision','generate','edit','references','mask','structuredOutput','maxReferenceImages','maxInputImages','maxImageBytes','maxPixels','contextWindowTokens','maxInputTokens','maxOutputTokens','supportedSizes'].includes(k))&&
+    (!withAvailability||typeof value.available==='boolean');
+}
+function validSnapshot(value:unknown):value is ModelSelectionSnapshot{
+  const profiles=object(value)&&object(value.profiles)?value.profiles:undefined;
+  return object(value)&&Object.keys(value).every(k=>snapshotKeys.has(k))&&value.schemaVersion===1&&hex(value.id)&&value.localOnly===false&&hex(value.catalogRevision)&&
+    (value.bindingVersion===undefined||Number.isSafeInteger(value.bindingVersion)&&Number(value.bindingVersion)>=0)&&validBindings(value.bindings)&&object(value.profiles)&&
+    profiles!==undefined&&Object.keys(profiles).length===4&&modelPurposes.every(p=>profiles[p]===null||validProfile(profiles[p]));
+}
+function publicCatalog(value:unknown):ModelCatalog{
+  if(!object(value)||Object.keys(value).some(k=>!['schemaVersion','revision','profiles','defaults','legacy','managerUrl'].includes(k))||value.schemaVersion!==1||!hex(value.revision)||
+    !Array.isArray(value.profiles)||value.profiles.length>300||!value.profiles.every(p=>validProfile(p,true))||!validBindings(value.defaults)||
+    typeof value.legacy!=='boolean'||(value.managerUrl!==null&&!safeUrl(value.managerUrl)))throw unavailable();
+  return structuredClone(value) as unknown as ModelCatalog;
+}
+function validReceipt(value:unknown):boolean{
+  const fields=['requestedProvider','requestedModel','reportedProvider','reportedModel','profileId','profileRevision','providerRequestId',
+    'evidenceBoundary','referenceHashes','referenceCount','userPrompt','effectivePrompt','size','operation','submission'];
+  if(!object(value)||Object.keys(value).some(k=>!fields.includes(k))||!nonempty(value.requestedProvider,100)||!nonempty(value.requestedModel,200)||
+    !['provider_request','gateway_request'].includes(String(value.evidenceBoundary))||!['not_sent','sent','unknown'].includes(String(value.submission))||
+    !Array.isArray(value.referenceHashes)||value.referenceHashes.length>100||!value.referenceHashes.every(hex)||value.referenceCount!==value.referenceHashes.length||
+    typeof value.userPrompt!=='string'||value.userPrompt.length>100000||typeof value.effectivePrompt!=='string'||value.effectivePrompt.length>200000||
+    (value.size!==null&&!nonempty(value.size,100)))return false;
+  return ['reportedProvider','reportedModel','providerRequestId','profileId','profileRevision','operation'].every(k=>value[k]===undefined||value[k]===null||nonempty(value[k],200));
+}
+
+export function requiredModelPurposes(run:Run,input:ExecuteRequest):ModelPurpose[]{
+  if(['chat','resume','delegate'].includes(run.operation))return ['main'];
+  if(['extract','export'].includes(run.operation))return [];
+  const graph=input.task.graph;
+  if(graph.schemaVersion!==2){
+    if(run.operation==='generate')return ['main','imageGenerate'];
+    const selected=graph.nodes.filter(n=>!run.nodeId||n.id===run.nodeId);
+    return [...new Set(selected.flatMap(n=>n.type==='plan'?['main' as const]:n.type==='image'&&n.data.strategy!=='preserve'?[(n.data.strategy==='edit'?'imageEdit':'imageGenerate') as ModelPurpose]:[]))];
+  }
+  const ids=executionNodeIds(run,graph);
+  const selected=graph.nodes.filter(n=>ids.includes(n.id)&&!input.reuseOutputs?.[n.id]);
+  return [...new Set(selected.flatMap(n=>n.type==='llm'?[
+    (n.data.inputsValues?.images?'vision':'main') as ModelPurpose]:n.type==='image.generate'?['imageGenerate' as const]:n.type==='image.edit'?['imageEdit' as const]:[]))];
+}
+
+export class ModelService{
+  constructor(private readonly agentUrl:string,private readonly token:string,private readonly timeoutMs=3000){}
+  private async request(path:string,body?:unknown,timeout=this.timeoutMs):Promise<any>{
+    try{
+      const response=await fetch(new URL(path,this.agentUrl),{method:body===undefined?'GET':'POST',redirect:'error',
+        headers:{'X-Internal-Token':this.token,...(body===undefined?{}:{'Content-Type':'application/json'})},
+        ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(timeout)});
+      const text=await response.text();if(text.length>2*1024*1024)throw unavailable();
+      const result=JSON.parse(text);
+      if(!response.ok){
+        const allowed=['MODEL_CATALOG_CHANGED','MODEL_SELECTION_INVALID','MODEL_UNAVAILABLE','MODEL_CAPABILITY_UNAVAILABLE','MODEL_GATEWAY_UNVERIFIED'];
+        const code=object(result)&&allowed.includes(String(result.code))?String(result.code):'MODEL_SERVICE_UNAVAILABLE';
+        throw new ApiError(response.status===409?409:response.status>=500?503:400,code,
+          code==='MODEL_CATALOG_CHANGED'?'模型目录已变化，请重新加载后确认选择。':'所选模型配置或能力不可用，请检查模型设置；本次未提交模型任务。');
+      }
+      return result;
+    }catch(error){if(error instanceof ApiError)throw error;throw unavailable();}
+  }
+  async catalog():Promise<ModelCatalog>{return publicCatalog(await this.request('/v1/models'));}
+  private async preferences(db:Db):Promise<{version:number;bindings:ModelBindings}|undefined>{
+    const row=await db.one(`SELECT version,body FROM ${db.table('media_workflow_model_settings')} WHERE id=1`);
+    return row?{version:Number(row.version),bindings:JSON.parse(row.body)}:undefined;
+  }
+  async settings(db:Db):Promise<ModelSettings>{
+    const [catalog,saved,rows]=await Promise.all([this.catalog(),this.preferences(db),db.many(`SELECT body FROM ${db.table('media_workflow_model_checks')} ORDER BY created_at DESC LIMIT 20`)]);
+    return {version:saved?.version??0,bindings:saved?.bindings??catalog.defaults,catalog,checks:rows.map(r=>JSON.parse(r.body))};
+  }
+  async resolve(bindings:ModelBindings,required:ModelPurpose[],catalogRevision:string,bindingVersion:number):Promise<ModelSelectionSnapshot>{
+    const result=await this.request('/v1/models/resolve',{bindings,required,expectedRevision:catalogRevision,bindingVersion});
+    if(!validSnapshot(result))throw unavailable();
+    return result;
+  }
+  async save(db:Db,input:unknown):Promise<ModelSettings>{
+    if(!object(input)||Object.keys(input).some(k=>!['expectedVersion','bindings','catalogRevision'].includes(k))||
+      !Number.isSafeInteger(input.expectedVersion)||Number(input.expectedVersion)<0||!validBindings(input.bindings)||!hex(input.catalogRevision))
+      throw new ApiError(400,'MODEL_SELECTION_INVALID','请选择已注册的模型档案和有效的设置版本。');
+    const saved=await this.preferences(db);if((saved?.version??0)!==input.expectedVersion)
+      throw new ApiError(409,'MODEL_SETTINGS_CONFLICT','模型设置已在其他位置更新；当前选择已保留，请重新加载后保存。');
+    const catalog=await this.catalog();
+    const resolved=await this.resolve(input.bindings,[],String(input.catalogRevision),Number(input.expectedVersion)+1);
+    if(input.bindings.vision==='follow_main'&&resolved.profiles.main&&resolved.profiles.main.capabilities.vision!=='supported')
+      throw new ApiError(400,'MODEL_SELECTION_INVALID','当前主模型不能看图，请单独选择视觉模型或关闭此用途。');
+    const version=Number(input.expectedVersion)+1;
+    await db.exec(`INSERT INTO ${db.table('media_workflow_model_settings')}(id,version,body) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,body=excluded.body`,[version,JSON.stringify(input.bindings)]);
+    return {version,bindings:structuredClone(input.bindings),catalog,checks:(await db.many(`SELECT body FROM ${db.table('media_workflow_model_checks')} ORDER BY created_at DESC LIMIT 20`)).map(r=>JSON.parse(r.body))};
+  }
+  async preview(db:Db,required:boolean){
+    const saved=await this.preferences(db);
+    const catalog=required?await this.catalog():undefined;
+    const bindings=saved?.bindings??catalog?.defaults;
+    const token=hash({version:saved?.version??0,catalogRevision:catalog?.revision??null,bindings:bindings??null});
+    return {token,version:saved?.version??0,catalogRevision:catalog?.revision??null,
+      profiles:catalog?modelPurposes.map(purpose=>{let id=bindings![purpose];if(id==='follow_main')id=bindings!.main;if(id==='follow_image_generate')id=bindings!.imageGenerate;
+        const p=catalog.profiles.find(p=>p.id===id);return {purpose,id:p?.id??null,label:p?.label??null,model:p?.model??null};}):[]};
+  }
+  async capture(db:Db,run:Run,input:ExecuteRequest,source?:Run,expectedToken?:string):Promise<ModelSelectionSnapshot>{
+    if(source){
+      if(!source.modelSnapshot)throw new ApiError(409,'MODEL_SNAPSHOT_REQUIRED','原运行未记录模型选择，请明确发起新任务。');
+      return structuredClone(source.modelSnapshot);
+    }
+    const required=requiredModelPurposes(run,input);
+    if(!required.length&&expectedToken!==undefined){const preview=await this.preview(db,false);if(preview.token!==expectedToken)
+      throw new ApiError(409,'CANVAS_MODEL_CHANGED','模型选择已变化，请重新预览后确认更新。');}
+    if(!required.length)return localModelSnapshot();
+    const saved=await this.preferences(db),catalog=await this.catalog();
+    const bindings=saved?.bindings??catalog.defaults;
+    if(expectedToken!==undefined&&hash({version:saved?.version??0,catalogRevision:catalog.revision,bindings})!==expectedToken)
+      throw new ApiError(409,'CANVAS_MODEL_CHANGED','模型选择已变化，请重新预览后确认更新。');
+    return this.resolve(bindings,required,catalog.revision,saved?.version??0);
+  }
+  async beginCheck(db:Db,input:unknown):Promise<{check:ModelCheck;created:boolean}>{
+    if(!object(input)||Object.keys(input).some(k=>!['requestId','profileId','capability','live','maxCalls','catalogRevision'].includes(k))||
+      !nonempty(input.requestId,128)||!nonempty(input.profileId,128)||!Object.hasOwn(purposeForCheck,String(input.capability))||typeof input.live!=='boolean'||!hex(input.catalogRevision)||
+      input.maxCalls!==(input.live?(input.capability==='tools'?2:1):0))throw new ApiError(400,'MODEL_CHECK_INVALID','请选择测试能力，并明确确认本次最多调用次数。');
+    const request=input as unknown as ModelCheckRequest;
+    const fingerprint=hash(request);
+    const previous=await db.one(`SELECT body,fingerprint FROM ${db.table('media_workflow_model_checks')} WHERE request_id=?`,[request.requestId]);
+    if(previous){if(previous.fingerprint!==fingerprint)throw new ApiError(409,'IDEMPOTENCY_CONFLICT','测试编号已用于其他选择');return{check:JSON.parse(previous.body),created:false};}
+    const catalog=await this.catalog();
+    const bindings={...catalog.defaults,[purposeForCheck[request.capability]]:request.profileId};
+    const snapshot=await this.resolve(bindings,[purposeForCheck[request.capability]],request.catalogRevision,0);
+    const time=new Date().toISOString();
+    const check:ModelCheck={...request,id:randomUUID(),snapshot,status:'running',createdAt:time,updatedAt:time};
+    await db.exec(`INSERT INTO ${db.table('media_workflow_model_checks')}(id,request_id,fingerprint,status,created_at,body) VALUES(?,?,?,?,?,?)`,[check.id,request.requestId,fingerprint,check.status,time,JSON.stringify(check)]);
+    return {check,created:true};
+  }
+  async performCheck(check:ModelCheck):Promise<ModelCheck>{
+    try{
+      const result=await this.request('/v1/models/check',{snapshot:check.snapshot,capability:check.capability,live:check.live,maxCalls:check.maxCalls},check.live?Math.max(500000,this.timeoutMs):this.timeoutMs);
+      if(!object(result)||!['succeeded','failed','unknown'].includes(String(result.status))||!Number.isSafeInteger(result.calls)||Number(result.calls)>check.maxCalls||Number(result.calls)<0)
+        throw unavailable();
+      if(result.receipt!==undefined&&!validReceipt(result.receipt))throw unavailable();
+      return {...check,status:result.status as ModelCheck['status'],calls:Number(result.calls),updatedAt:new Date().toISOString(),
+        ...(object(result.image)&&hex(result.image.sha256)&&Number.isSafeInteger(result.image.width)&&Number.isSafeInteger(result.image.height)?{image:result.image as unknown as NonNullable<ModelCheck['image']>}:{}),
+        ...(object(result.receipt)?{receipt:result.receipt as unknown as NonNullable<ModelCheck['receipt']>}:{}),
+        ...(typeof result.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(result.code)?{code:result.code}:{})};
+    }catch(error){return {...check,status:error instanceof ApiError&&error.status<500?'failed':check.live?'unknown':'failed',code:'MODEL_CHECK_UNCONFIRMED',updatedAt:new Date().toISOString()};}
+  }
+}

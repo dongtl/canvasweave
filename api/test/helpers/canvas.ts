@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createApp} from '../../src/app.js';
+import {createApp,type AppConfig} from '../../src/app.js';
 import {LocalFileStore} from '../../src/files.js';
 import type {Asset,NodeRun,Task,WorkflowNode} from '../../src/contracts.js';
 
@@ -11,10 +11,10 @@ export const slot=JSON.stringify(['src','images',0]);
 export const node=(id:string,type:string,inputsValues:WorkflowNode['data']['inputsValues']={}):WorkflowNode=>({
  id,type,position:{x:0,y:0},definitionVersion:1,data:{label:id,inputsValues}
 });
-export async function canvasFixture(t:TestContext) {
+export async function canvasFixture(t:TestContext,options:AppConfig={}) {
  const root=await mkdtemp(join(tmpdir(),'canvas-api-'));
  const files=new LocalFileStore(join(root,'files'));
- const app=await createApp({databasePath:join(root,'db'),fileStore:files,workerEnabled:false,internalToken:'canvas-test-token'});
+ const app=await createApp({databasePath:join(root,'db'),fileStore:files,workerEnabled:false,internalToken:'canvas-test-token',...options});
  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true,maxRetries:5});});
  const stamp='2026-01-01T00:00:00.000Z';
  const ref=(assetId:string,version?:number)=>({assetId,...(version?{version}:{}),mimeType:'image/png'});

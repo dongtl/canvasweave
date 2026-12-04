@@ -25,6 +25,8 @@ import {claimDeliverySession, closeDeliveryOwner, deliveryHistory, saveDeliveryO
 import {listActivities,activityDetail,activityDiagnostics,type ActivityQuery} from './activity-store.js';
 import {executionEvidenceScope} from './activity.js';
 import {normalizeLocale} from './locale.js';
+import {ModelService,requiredModelPurposes,localModelSnapshot} from './models.js';
+import type {ModelCheck,ModelCheckRequest} from './contracts.js';
 
 export interface TaskRevision { taskId: string; revision: number; reason: string; recordedAt: string; task: Task }
 export interface RunEvent { runId: string; taskId: string; sequence: number; status: Run['status']; recordedAt: string; reason: string; error?: string; run: Run }
@@ -35,6 +37,7 @@ export interface StoreOptions {
   logger?: AppLogger;
   deferRecovery?: boolean;
   fileStore?:FileStore;
+  models?:ModelService;
 }
 
 const parse = <T>(row: Row | undefined): T | undefined => row ? JSON.parse(row.body) as T : undefined;
@@ -43,7 +46,7 @@ const dispatchPending='执行端的处理结果尚未确认，请核实原运行
 const revisionRecord = (row: Row): TaskRevision => ({taskId:row.task_id,revision:Number(row.revision),reason:row.reason,recordedAt:row.recorded_at,task:JSON.parse(row.body)});
 
 export class Store {
-  private constructor(private db: Db,private files:FileStore) {}
+  private constructor(private db: Db,private files:FileStore,private models?:ModelService) {}
   static async open(options: StoreOptions) {
     const logger=options.logger??silentLogger;
     const started=performance.now();
@@ -54,7 +57,7 @@ export class Store {
     try {
       await migrateDatabase(db,options.databaseAutoMigrate??true,logger);
       await seedPromptResources(db);
-      const store=new Store(db,options.fileStore??new LocalFileStore(join(dirname(path),'files')));
+      const store=new Store(db,options.fileStore??new LocalFileStore(join(dirname(path),'files')),options.models);
       if (!options.deferRecovery) await store.interruptOrphans();
       logger.info('database.ready','SQLite 数据库已就绪',{durationMs:Math.round(performance.now()-started)});
       return store;
@@ -65,6 +68,17 @@ export class Store {
     }
   }
   async close() { await this.db.close(); }
+  private requireModels(){if(!this.models)throw new ApiError(503,'MODEL_SERVICE_UNAVAILABLE','模型设置需要 Agent 服务');return this.models;}
+  async modelSettings(){const models=this.requireModels();return this.db.transaction(db=>models.settings(db));}
+  async saveModelSettings(input:unknown){const models=this.requireModels();return this.db.transaction(db=>models.save(db,input));}
+  async modelCheck(id:string):Promise<ModelCheck|undefined>{const row=await this.db.one(`SELECT body FROM ${this.db.table('media_workflow_model_checks')} WHERE id=?`,[id]);return row?JSON.parse(row.body):undefined;}
+  async checkModel(input:unknown){
+    const models=this.requireModels();const started=await this.db.transaction(db=>models.beginCheck(db,input));
+    if(!started.created)return started.check;
+    const result=await models.performCheck(started.check);
+    await this.db.exec(`UPDATE ${this.db.table('media_workflow_model_checks')} SET status=?,body=? WHERE id=?`,[result.status,JSON.stringify(result),result.id]);
+    return result;
+  }
   async listActivities(taskId:string,query:ActivityQuery={}) {return this.db.transaction(db=>listActivities(db,taskId,query));}
   async activityDetail(taskId:string,id:string) {return this.db.transaction(db=>activityDetail(db,taskId,id));}
   async activityDiagnostics(taskId:string,id:string,query:ActivityQuery={}) {return this.db.transaction(db=>activityDiagnostics(db,taskId,id,query));}
@@ -94,7 +108,9 @@ export class Store {
   async canvasPlan(taskId:string,contentId:string) {
     return this.db.transaction(async db=>{
       const state=await readCanvas(db,await this.readTask(db,taskId));
-      return {plan:updatePlan(state,contentId,state.runs)};
+      const plan=updatePlan(state,contentId,state.runs);
+      if(this.models)plan.modelSelection=await this.models.preview(db,plan.items.some(item=>item.modelCalls>0));
+      return {plan};
     });
   }
   async canvasCommand(taskId:string,kind:CanvasCommand,resource:string,input:Record<string,any>,internal=false,locale?:Locale) {
@@ -114,7 +130,8 @@ export class Store {
           // Presentation headers do not enter the command fingerprint: an exact
           // resend keeps the original run even after the UI language changes.
           if(!internal&&!run.canvasAction?.retryOf&&locale)run.locale=locale;
-          return this.persistRun(db,run,snapshot);
+          if(this.models&&kind==='update'&&typeof input.modelSelectionToken!=='string')throw new ApiError(409,'CANVAS_MODEL_CHANGED','请重新预览模型选择后确认更新');
+          return this.persistRun(db,run,snapshot,internal?run.parentRunId:undefined,kind==='update'?input.modelSelectionToken:undefined);
         }
       });
     });
@@ -319,6 +336,9 @@ export class Store {
     if(a&&run.status==='running')a.startedSteeringRevision=a.steering?.length??0;
     if(a&&a.status!=='cancelled'){a.status=run.status==='running'?'running':run.status==='succeeded'?'succeeded':run.status==='interrupted'?'cancelled':'failed';a.updatedAt=now();}
     const e=event(w,run.taskId,'run.'+run.status,{status:run.status,error:run.error},{runId:run.id,goalId:run.goalId,agentTaskId:run.agentTaskId});
+    if(this.models&&!run.modelSnapshot&&run.status!=='running'&&run.status!=='queued'){
+      await writeWorkspace(db,run.taskId,w);return;
+    }
     if(run.status!=='running'&&run.status!=='queued'&&active(w.goal)&&run.goalId===w.goal?.id){
       const task=await this.lockedTask(db,run.taskId);
       if(w.goal!.status==='waiting_run') {
@@ -407,7 +427,7 @@ export class Store {
     const pinned=pinnedAncestors(task,[...forced],state.effective,state,selected);
     if(Object.keys(pinned).length)return pinned;
   }
-  private async persistRun(db: Db, run: Run, snapshot: ExecuteRequest) {
+  private async persistRun(db: Db, run: Run, snapshot: ExecuteRequest,modelSourceRunId?:string,expectedModelToken?:string) {
     if (run.taskId!==snapshot.task.id) throw new ApiError(400,'INVALID_RUN','Run does not belong to this task');
     // Automatic children and explicit failed-item retries keep the original
     // admitting run's language. Never consult a later request or UI setting.
@@ -424,6 +444,13 @@ export class Store {
     }
     if(executionOperation(run.operation)&&await hasUnresolvedCanvasEdit(db,snapshot,false))
       throw new ApiError(409,'EDIT_UNRESOLVED',unresolvedEditMessage);
+    if(this.models){
+      const sourceId=run.canvasAction?.retryOf??modelSourceRunId??(
+        ['delegate','resume'].includes(run.operation)||snapshot.admission?.source==='agent'?run.parentRunId:undefined);
+      const source=sourceId?parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[sourceId,run.taskId])):undefined;
+      if(sourceId&&!source)throw new ApiError(409,'MODEL_SNAPSHOT_REQUIRED','原运行的模型选择不可用');
+      run.modelSnapshot=await this.models.capture(db,run,snapshot,source,expectedModelToken);
+    }
     await db.exec(`INSERT INTO ${db.table('media_workflow_runs')}(id,task_id,status,body,input_snapshot) VALUES(?,?,?,?,?)`,[run.id,run.taskId,run.status,JSON.stringify(run),JSON.stringify(snapshot)]);
     await projectRun(db,run);await recordRunEvent(db,run,'created',now());
   }
@@ -445,6 +472,10 @@ export class Store {
 
   async interruptOrphans() {
     await this.db.transaction(async db=>{
+      for(const row of await db.many(`SELECT body FROM ${db.table('media_workflow_model_checks')} WHERE status='running'`)){
+        const check:ModelCheck={...JSON.parse(row.body),status:'unknown',code:'MODEL_CHECK_UNCONFIRMED',updatedAt:now()};
+        await db.exec(`UPDATE ${db.table('media_workflow_model_checks')} SET status='unknown',body=? WHERE id=?`,[JSON.stringify(check),check.id]);
+      }
       const runsTable=db.table('media_workflow_runs'),eventsTable=db.table('media_workflow_run_events');
       // Old internal canvas edits persisted parentRunId without goalId. Recover only
       // the live authority; the originally admitted graph and inputs remain immutable.
@@ -656,6 +687,19 @@ export class Store {
         return {event:previous,created:false};
       }
       if(input.nodeIds?.some(id=>!task.graph.nodes.some(n=>n.id===id)))throw new ApiError(400,'INVALID_EVENT','Canvas focus contains an unknown node');
+      if(input.modelObservation){
+        const owner=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=?`,[runId]));
+        const observation=input.modelObservation,profile=owner?.modelSnapshot?.profiles.vision;
+        if(!owner||owner.status!=='running'||owner.cancelRequestedAt||!profile||observation.snapshotId!==owner.modelSnapshot?.id||
+          observation.profileId!==profile.id||observation.requestedModel!==profile.model)
+          throw new ApiError(400,'INVALID_MODEL_OBSERVATION','视觉观察不匹配本轮固定的模型选择');
+        const assets=await this.assetsFor(db,taskId);
+        for(const image of observation.images){
+          if(image.assetId){const asset=assets.find(a=>a.id===image.assetId);
+            if(!asset||(image.version!==undefined&&image.version!==(asset.version??asset.createdAt)))
+              throw new ApiError(400,'INVALID_MODEL_OBSERVATION','视觉观察不匹配本项目的素材版本');}
+        }
+      }
       if(input.relatedRunId) {
         const linked=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[input.relatedRunId,taskId]));
         if(!linked||linked.parentRunId!==runId)throw new ApiError(400,'INVALID_EVENT','Tool execution does not belong to this turn');
@@ -808,6 +852,14 @@ export class Store {
       const run=parse<Run>(row);
       if(!run||run.status!=='queued')return false;
       await this.lockedTask(db,run.taskId);
+      if(this.models&&!run.modelSnapshot){
+        const saved:ExecuteRequest=JSON.parse(row!.input_snapshot);
+        if(requiredModelPurposes(run,saved).length){
+          await this.transitionRun(db,id,'queued','failed','model_snapshot_missing','旧运行未记录模型选择，请检查当前模型设置并明确发起新任务。');return false;
+        }
+        run.modelSnapshot=localModelSnapshot();saved.run=run;
+        await db.exec(`UPDATE ${db.table('media_workflow_runs')} SET body=?,input_snapshot=? WHERE id=?`,[JSON.stringify(run),JSON.stringify(saved),id]);
+      }
       const w=await readWorkspace(db,run.taskId);
       if(run.operation==='delegate'){
         const a=w.agentTasks.find(a=>a.id===run.agentTaskId);

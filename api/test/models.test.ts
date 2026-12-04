@@ -1,0 +1,201 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {createConfiguredApp} from '../src/app.js';
+import {ModelService} from '../src/models.js';
+import {canvasFixture,slot} from './helpers/canvas.js';
+import {Store} from '../src/store.js';
+
+async function fixture(t:test.TestContext){
+  const profiles=['main-a','main-b','image-a'].map((id,index)=>({id,label:id,connectionId:'local-provider',
+    connectionRevision:'1'.repeat(64),provider:'openai',mode:'direct',baseUrl:'https://provider.example/v1',gateway:{},
+    model:id,apiFlavor:id.startsWith('image')?'openai_images':'chat_completions',revision:String(index+2).repeat(64),
+    capabilities:id.startsWith('image')?{generate:'supported',edit:'supported',references:'supported',maxReferenceImages:3,supportedSizes:['1024x1024']}:
+      {tools:'supported',vision:'supported'},capabilitySource:'administrator',available:true}));
+  const catalog={schemaVersion:1,revision:'a'.repeat(64),profiles,defaults:{main:'main-a',vision:'follow_main',imageGenerate:'image-a',imageEdit:'follow_image_generate'},legacy:false,managerUrl:null};
+  const state={catalog,resolveCalls:0,checkCalls:0,unavailable:false,leak:false,unsafeCheck:false};
+  const agent=createServer(async(req,res)=>{
+    res.setHeader('content-type','application/json');
+    if(req.headers['x-internal-token']!=='fixture-internal'){res.writeHead(401);res.end('{}');return;}
+    if(state.unavailable){res.writeHead(503);res.end('{}');return;}
+    if(req.url==='/v1/models'){res.end(JSON.stringify(state.catalog));return;}
+    if(req.url==='/v1/node-definitions'){res.end(JSON.stringify({definitions:['image.generate','image.edit'].map(type=>({type,version:1,label:type,category:'image',description:'Create image',inputSchema:{properties:{references:{type:'array'}}},outputSchema:{},defaults:{config:{size:'2K'}},capabilities:state.catalog.legacy?{imageConstraints:{allowCustomSize:true,verified:true,supportedSizes:['1K','2K'],maxReferenceImages:10}}:{}}))}));return;}
+    let raw='';for await(const chunk of req)raw+=chunk;
+    const input=JSON.parse(raw||'{}');
+    if(req.url==='/v1/models/check'){state.checkCalls++;res.end(JSON.stringify({status:'succeeded',calls:input.live?(input.capability==='tools'?2:1):0,evidence:'protocol_response',...(state.unsafeCheck?{receipt:{apiKey:'should-never-enter-check-history'}}:{})}));return;}
+    if(req.url!=='/v1/models/resolve'){res.writeHead(404);res.end('{}');return;}
+    state.resolveCalls++;
+    if(input.expectedRevision&&input.expectedRevision!==catalog.revision){res.writeHead(409);res.end(JSON.stringify({code:'MODEL_CATALOG_CHANGED'}));return;}
+    const bindings={...catalog.defaults,...input.bindings};
+    const ids={...bindings};if(ids.vision==='follow_main')ids.vision=ids.main;if(ids.imageEdit==='follow_image_generate')ids.imageEdit=ids.imageGenerate;
+    if(Object.values(ids).some(id=>id!==null&&!profiles.some(p=>p.id===id))){res.writeHead(400);res.end(JSON.stringify({code:'MODEL_SELECTION_INVALID'}));return;}
+    if(input.required?.some((purpose:string)=>!ids[purpose as keyof typeof ids])){res.writeHead(400);res.end(JSON.stringify({code:'MODEL_UNAVAILABLE'}));return;}
+    const snapshot:any={schemaVersion:1,catalogRevision:catalog.revision,bindings,
+      profiles:Object.fromEntries(Object.entries(ids).map(([purpose,id])=>{const found=profiles.find(p=>p.id===id);if(!found)return[purpose,null];const {available,...profile}=found;return[purpose,profile];})),
+      bindingVersion:input.bindingVersion??0,localOnly:false};
+    snapshot.id=createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+    if(state.leak)snapshot.apiKey='should-never-enter-public-api';
+    res.end(JSON.stringify(snapshot));
+  });
+  await new Promise<void>(resolve=>agent.listen(0,'127.0.0.1',resolve));
+  const address=agent.address();assert(address&&typeof address!=='string');
+  const dir=await mkdtemp(join(tmpdir(),'canvasweave-models-'));
+  const app=await createConfiguredApp({databasePath:join(dir,'db.sqlite'),storagePath:join(dir,'files'),workerEnabled:false,
+    agentUrl:`http://127.0.0.1:${address.port}`,internalToken:'fixture-internal'});
+  t.after(async()=>{await app.close();await new Promise<void>(resolve=>agent.close(()=>resolve()));await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});});
+  const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'Test model routing'}})).json();
+  return {app,task,state,models:new ModelService(`http://127.0.0.1:${address.port}`,'fixture-internal')};
+}
+
+test('production app exposes credential-free model settings and saves choices with version CAS',async t=>{
+  const {app,state}=await fixture(t);
+  const initial=await app.inject('/api/model-settings');assert.equal(initial.statusCode,200);
+  assert.equal(initial.json().version,0);assert.equal(initial.json().bindings.main,'main-a');
+  const payload={expectedVersion:0,catalogRevision:state.catalog.revision,bindings:{...state.catalog.defaults,main:'main-b'}};
+  const saved=await app.inject({method:'PATCH',url:'/api/model-settings',payload});assert.equal(saved.statusCode,200);
+  assert.equal(saved.json().version,1);
+  const conflict=await app.inject({method:'PATCH',url:'/api/model-settings',payload});assert.equal(conflict.statusCode,409);
+  assert.equal(conflict.json().error.code,'MODEL_SETTINGS_CONFLICT');
+  assert.equal((await app.inject('/api/model-settings')).json().bindings.main,'main-b');
+  assert.ok(!initial.body.includes('credentialEnv'));assert.ok(!initial.body.includes('fixture-internal'));
+});
+
+test('chat admission captures model once and exact retry after defaults change or outage returns original run',async t=>{
+  const {app,task,state}=await fixture(t);
+  const request={method:'POST' as const,url:`/api/tasks/${task.id}/chat`,payload:{requestId:'same-request',message:'Create an image'}};
+  const first=await app.inject(request);assert.equal(first.statusCode,200);
+  const original=first.json().run;assert.equal(original.modelSnapshot.profiles.main.id,'main-a');
+  await app.inject({method:'PATCH',url:'/api/model-settings',payload:{expectedVersion:0,catalogRevision:state.catalog.revision,bindings:{...state.catalog.defaults,main:'main-b'}}});
+  state.unavailable=true;
+  const retried=await app.inject(request);assert.equal(retried.statusCode,200);
+  assert.equal(retried.json().run.id,original.id);assert.deepEqual(retried.json().run.modelSnapshot,original.modelSnapshot);
+  const snapshot=await app.store.getSnapshot(original.id);assert.deepEqual(snapshot?.run.modelSnapshot,original.modelSnapshot);
+});
+
+test('new roots take new defaults while concurrent duplicate chat requests admit only once',async t=>{
+  const {app,task,state}=await fixture(t);
+  const request={method:'POST' as const,url:`/api/tasks/${task.id}/chat`,payload:{requestId:'concurrent',message:'Plan it'}};
+  const [a,b]=await Promise.all([app.inject(request),app.inject(request)]);
+  assert.equal(a.statusCode,200);assert.equal(a.json().run.id,b.json().run.id);assert.equal(state.resolveCalls,1);
+  await app.inject({method:'PATCH',url:'/api/model-settings',payload:{expectedVersion:0,catalogRevision:state.catalog.revision,bindings:{...state.catalog.defaults,main:'main-b'}}});
+  const next=await app.inject({...request,payload:{requestId:'new-request',message:'Continue with the new model'}});
+  assert.equal(next.statusCode,200);assert.equal(next.json().run.modelSnapshot.profiles.main.id,'main-b');
+});
+
+test('automatic internal child inherits parent snapshot even after global selection changes',async t=>{
+  const {app,task,state}=await fixture(t);
+  const graph=await app.inject({method:'PATCH',url:`/api/tasks/${task.id}/graph`,payload:{expectedRevision:task.revision,
+    operations:[{type:'add_node',node:{id:'text',type:'text.template',definitionVersion:1,position:{x:0,y:0},data:{label:'Text',config:{template:'Local'}}}}]}});
+  assert.equal(graph.statusCode,200);
+  const root=(await app.inject({method:'POST',url:`/api/tasks/${task.id}/chat`,payload:{requestId:'root',message:'Plan'}})).json().run;
+  assert.equal(await app.store.claimRun(root.id),true);
+  await app.inject({method:'PATCH',url:'/api/model-settings',payload:{expectedVersion:0,catalogRevision:state.catalog.revision,bindings:{...state.catalog.defaults,main:'main-b'}}});
+  const current=(await app.store.getTask(task.id))!;
+  const child=await app.store.createInternalRun({id:randomUUID(),taskId:task.id,parentRunId:root.id,operation:'execute',scope:'node',nodeId:'text',status:'queued',inputRevision:current.revision,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},'child',current.revision);
+  assert.deepEqual(child.modelSnapshot,root.modelSnapshot);
+});
+
+test('unavailable Agent prevents new model jobs without leaving queued runs and permits local canvas work',async t=>{
+  const {app,task,state}=await fixture(t);state.unavailable=true;
+  const chat=await app.inject({method:'POST',url:`/api/tasks/${task.id}/chat`,payload:{requestId:'no-agent',message:'Plan'}});
+  assert.equal(chat.statusCode,503);assert.equal((await app.store.listRuns(task.id)).length,0);
+  const local=await app.inject({method:'POST',url:`/api/tasks/${task.id}/canvas-operations`,payload:{requestId:'local',expectedRevision:task.revision,
+    node:{id:'text',type:'text.template',definitionVersion:1,position:{x:0,y:0},data:{label:'Text',config:{template:'Local'}}},run:true}});
+  assert.equal(local.statusCode,200);assert.equal(local.json().run.modelSnapshot.localOnly,true);
+});
+
+test('model settings reject cross-origin mutation and unregistered addresses or secrets',async t=>{
+  const {app,state}=await fixture(t);
+  const payload={expectedVersion:0,catalogRevision:state.catalog.revision,bindings:state.catalog.defaults};
+  assert.equal((await app.inject({method:'PATCH',url:'/api/model-settings',headers:{origin:'https://evil.example'},payload})).statusCode,403);
+  assert.equal((await app.inject({method:'PATCH',url:'/api/model-settings',payload:{...payload,apiKey:'do-not-store'}})).statusCode,400);
+  assert.equal((await app.inject({method:'PATCH',url:'/api/model-settings',payload:{...payload,bindings:{main:'https://evil.example'}}})).statusCode,400);
+});
+
+test('a malformed Agent snapshot with secret fields is rejected rather than persisted or returned',async t=>{
+  const {app,task,state}=await fixture(t);state.leak=true;
+  const response=await app.inject({method:'POST',url:`/api/tasks/${task.id}/chat`,payload:{requestId:'leaked',message:'Plan'}});
+  assert.equal(response.statusCode,503);assert.ok(!response.body.includes('should-never-enter-public-api'));
+  assert.equal((await app.store.listRuns(task.id)).length,0);
+});
+
+test('capability checks require explicit live call budget and repeat request IDs do not resubmit',async t=>{
+  const {app,state}=await fixture(t);
+  const payload={requestId:'probe-one',profileId:'main-a',capability:'tools',live:true,maxCalls:2,catalogRevision:state.catalog.revision};
+  assert.equal((await app.inject({method:'POST',url:'/api/model-checks',payload:{...payload,maxCalls:1}})).statusCode,400);
+  const first=await app.inject({method:'POST',url:'/api/model-checks',payload});assert.equal(first.statusCode,200);
+  assert.equal(first.json().status,'succeeded');
+  const again=await app.inject({method:'POST',url:'/api/model-checks',payload});assert.equal(again.statusCode,200);
+  assert.equal(again.json().id,first.json().id);assert.equal(state.checkCalls,1);
+});
+
+test('downstream preview is invalidated by model changes, while exact resend and locale switch keep original run',async t=>{
+  const {models,state}=await fixture(t);const canvas=await canvasFixture(t,{models});await canvas.select('replacement');
+  const preview=await canvas.plan();assert.ok(preview.modelSelection.token);
+  const payload={requestId:'update-models',expectedRevision:1,contentId:slot,scopeHash:preview.scopeHash,
+    modelSelectionToken:preview.modelSelection.token,nodeIds:['grid','final']};
+  const save=(version:number,main:string)=>canvas.app.inject({method:'PATCH',url:'/api/model-settings',payload:{expectedVersion:version,catalogRevision:state.catalog.revision,bindings:{...state.catalog.defaults,main}}});
+  assert.equal((await save(0,'main-b')).statusCode,200);
+  const stale=await canvas.app.inject({method:'POST',url:'/api/tasks/project/canvas-updates',payload});
+  assert.equal(stale.statusCode,409);assert.equal(stale.json().error.code,'CANVAS_MODEL_CHANGED');
+  assert.equal((await canvas.app.store.getTask('project'))!.revision,1);
+  const fresh=await canvas.plan();const accepted={...payload,modelSelectionToken:fresh.modelSelection.token};
+  const first=await canvas.app.inject({method:'POST',url:'/api/tasks/project/canvas-updates',payload:accepted});assert.equal(first.statusCode,200);
+  await save(1,'main-a');state.unavailable=true;
+  const repeated=await canvas.app.inject({method:'POST',url:'/api/tasks/project/canvas-updates',headers:{'accept-language':'en'},payload:accepted});
+  assert.equal(repeated.statusCode,200);assert.equal(repeated.json().run.id,first.json().run.id);
+});
+
+test('legacy queued model work without a captured selection cannot adopt current defaults during dispatch',async t=>{
+  const {models}=await fixture(t);const canvas=await canvasFixture(t);
+  const upgraded=await Store.open({databasePath:canvas.databasePath,fileStore:canvas.files,models});
+  try{
+    assert.equal(await upgraded.claimRun('initial'),false);
+    assert.equal((await upgraded.getRun('initial'))!.status,'failed');
+    assert.match((await upgraded.getRun('initial'))!.error??'',/模型/);
+  }finally{await upgraded.close();}
+});
+
+test('actual vision receipts survive the event API and cannot claim a different captured visual model',async t=>{
+  const {app,task}=await fixture(t);
+  const root=(await app.inject({method:'POST',url:`/api/tasks/${task.id}/chat`,payload:{requestId:'vision-root',message:'Inspect'}})).json().run;
+  await app.store.claimRun(root.id);
+  const observation={id:randomUUID(),snapshotId:root.modelSnapshot.id,profileId:'main-a',requestedProvider:'openai',requestedModel:'main-a',
+    evidenceBoundary:'provider_request',images:[{pixelsSha256:'c'.repeat(64)}],status:'observed',submission:'sent',observation:'A square'};
+  const post=(modelObservation:any,id:string)=>app.inject({method:'POST',url:`/internal/tasks/${task.id}/runs/${root.id}/events`,headers:{'x-internal-token':'fixture-internal'},
+    payload:{id,type:'status',text:'Visual inspection observed',modelObservation}});
+  const saved=await post(observation,'observation-one');assert.equal(saved.statusCode,200);
+  assert.deepEqual(saved.json().modelObservation,observation);
+  assert.equal((await post({...observation,profileId:'main-b'},'observation-bad')).statusCode,400);
+  assert.equal((await post({...observation,apiKey:'must-not-store'},'observation-secret')).statusCode,400);
+});
+
+test('unexpected secret fields in capability responses are rejected before check history is saved',async t=>{
+  const {app,state}=await fixture(t);state.unsafeCheck=true;
+  const result=await app.inject({method:'POST',url:'/api/model-checks',payload:{requestId:'unsafe-check',profileId:'image-a',capability:'generate',live:true,maxCalls:1,catalogRevision:state.catalog.revision}});
+  assert.equal(result.statusCode,200);assert.equal(result.json().status,'unknown');
+  assert.ok(!result.body.includes('should-never-enter-check-history'));
+  assert.ok(!(await app.inject('/api/model-settings')).body.includes('should-never-enter-check-history'));
+});
+
+test('manual node forms use the selected image model limits and do not retain Ark-only defaults',async t=>{
+  const {app}=await fixture(t);
+  const response=await app.inject('/api/node-definitions');assert.equal(response.statusCode,200);
+  const generate=response.json().definitions.find((d:any)=>d.type==='image.generate');
+  assert.equal(generate.defaults.config.size,'1024x1024');
+  assert.equal(generate.capabilities.imageConstraints.maxReferenceImages,3);
+  assert.equal(generate.capabilities.selectedModel.id,'image-a');
+});
+
+test('legacy Ark catalog keeps supported existing default tier and custom-size controls',async t=>{
+  const {app,state}=await fixture(t);state.catalog.legacy=true;
+  state.catalog.profiles[2].capabilitySource='legacy_configuration';
+  state.catalog.profiles[2].capabilities.supportedSizes=['1K','2K'];
+  const result=(await app.inject('/api/node-definitions')).json().definitions[0];
+  assert.equal(result.defaults.config.size,'2K');
+  assert.equal(result.capabilities.imageConstraints.allowCustomSize,true);
+});

@@ -43,6 +43,7 @@ export interface CanvasUpdateItem {
 }
 export interface CanvasUpdatePlan {
   scopeHash:string; contentId:string; source:CanvasImageVersion; items:CanvasUpdateItem[]; blockedReason?:string;
+  modelSelection?:{token:string;version:number;catalogRevision:string|null;profiles:Array<{purpose:ModelPurpose;id:string|null;label:string|null;model:string|null}>};
 }
 export interface CanvasAction {
   kind:'edit'|'update'|'operation'; contentId?:string; baseAssetId?:string; sourceSelections:Record<string,AssetRef>;
@@ -64,6 +65,7 @@ export interface NodeDefinition {
 export interface ResultRef { assetId: string; nodeId: string; version: number }
 export interface Message { id: string; role: 'user' | 'assistant' | 'system'; text: string; refs: ResultRef[]; createdAt: string; runId?: string; contextRefs?: AssetRef[]; canvasContext?: CanvasChatRef[]; replyTo?: string }
 export interface ConversationEvent {
+  modelObservation?:ModelObservation;
   id: string; taskId: string; runId: string; sequence: number;
   type: 'text.delta' | 'tool.started' | 'tool.completed' | 'tool.failed' | 'canvas.focus' | 'status';
   text?: string; toolName?: string; toolCallId?: string; relatedRunId?: string; commandId?: string; nodeIds?: string[]; createdAt: string;
@@ -81,9 +83,13 @@ export interface Run { id: string; taskId: string; operation: 'chat' | 'delegate
   canvasAction?:CanvasAction;
   /** Explicit user review admission; execution tools remain disabled for this chat. */
   deliveryReview?:{mode:DeliveryReviewMode;sourceGoalId:string;scopeHash:string};
+  /** Interaction language captured with the admitted chat intent and inherited by child runs. */
   locale?:Locale;
+  /** Captured once by server-side admission; never supplied by a browser. */
+  modelSnapshot?:ModelSelectionSnapshot;
 }
 export interface NodeRun {
+  modelReceipt?:ModelReceipt;
   id: string; runId: string; taskId: string; nodeId: string; nodeType: string; definitionVersion: number;
   status: 'running' | 'succeeded' | 'failed' | 'skipped' | 'unknown'; inputs: Record<string, unknown>; config?: Record<string, unknown>;
   outputs?: Record<string, unknown>; inputHash?: string; error?: string; startedAt: string; finishedAt?: string;
@@ -163,3 +169,21 @@ export type ActivityDelivery=Pick<DeliveryReport,'goalId'|'status'|'scopeHash'|'
 export interface ActivitySummary {id:string;goalId?:string;title:string;requirement:string;status:ActivityStatus;legacy:boolean;outputCount:number;pendingIssueCount:number;resolvedIssueCount:number;unresolvedSubmission:boolean;createdAt:string;updatedAt:string;canStop:boolean;canContinue:boolean;continueBlockedReason?:string;continuedFromGoalId?:string}
 export interface ActivityDetail extends ActivitySummary {requirements:Array<{messageId:string;text:string}>;runs:Run[];stages:ActivityStage[];outputs:ActivityOutput[];sources:ActivitySource[];issues:ActivityIssue[];openQuestions:GoalQuestion[];delivery?:ActivityDelivery;historyFrozen:boolean;currentInputsChanged:boolean;notices:string[];blockingActivityId?:string;review?:{available:boolean;blockedReason?:string;scopeHash:string;outputs:Array<{assetId:string;version:number|string;filename:string}>}}
 export interface ActivityList {activities:ActivitySummary[];nextCursor?:string}
+export type ModelPurpose = 'main'|'vision'|'imageGenerate'|'imageEdit';
+export type ModelBindings = Record<ModelPurpose,string|null>;
+export interface ModelProfile {
+  id:string;label:string;connectionId:string;connectionRevision:string;provider:string;mode:'direct'|'gateway';
+  baseUrl:string;gateway:{type?:string;version?:string;singleSubmission?:boolean};model:string;apiFlavor:string;
+  revision:string;capabilitySource:string;capabilities:Record<string,unknown>;available?:boolean;
+}
+export interface ModelCatalog {schemaVersion:1;revision:string;profiles:ModelProfile[];defaults:ModelBindings;legacy:boolean;managerUrl:string|null}
+export interface ModelSelectionSnapshot {schemaVersion:1;id:string;localOnly:boolean;catalogRevision?:string;bindingVersion?:number;bindings:Partial<ModelBindings>;profiles:Partial<Record<ModelPurpose,ModelProfile|null>>}
+export interface ModelReceipt {requestedProvider:string;requestedModel:string;reportedProvider?:string|null;reportedModel?:string|null;
+  profileId?:string;profileRevision?:string;providerRequestId?:string|null;evidenceBoundary:'provider_request'|'gateway_request';
+  referenceHashes:string[];referenceCount:number;userPrompt:string;effectivePrompt:string;size:string|null;operation?:string;submission:'not_sent'|'sent'|'unknown'}
+export interface ModelObservation {id:string;snapshotId:string;profileId:string;requestedProvider?:string;requestedModel:string;
+  evidenceBoundary:'provider_request'|'gateway_request';images:Array<{assetId?:string;version?:number|string;sourceHash?:string;pixelsSha256:string;crop?:number[];documentImageIndex?:number}>;
+  status:'submitted'|'observed'|'not_checked';submission:'not_sent'|'sent'|'unknown';observation?:string;providerRequestId?:string}
+export interface ModelCheckRequest {requestId:string;profileId:string;capability:'tools'|'vision'|'generate'|'references'|'edit';live:boolean;maxCalls:number;catalogRevision:string}
+export interface ModelCheck extends ModelCheckRequest {id:string;status:'running'|'succeeded'|'failed'|'unknown';createdAt:string;updatedAt:string;snapshot:ModelSelectionSnapshot;calls?:number;code?:string;image?:{sha256:string;width:number;height:number};receipt?:ModelReceipt}
+export interface ModelSettings {version:number;bindings:ModelBindings;catalog:ModelCatalog;checks:ModelCheck[]}

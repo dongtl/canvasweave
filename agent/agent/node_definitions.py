@@ -140,8 +140,10 @@ def list_definitions(image_model_name: str | None = None, *, profile_constraints
         from .model_runtime import active_bundle
         bundle = active_bundle.get()
         if bundle is not None:
-            profile_constraints = {kind: {**profile['capabilities'], 'verified': False,
-                'allowCustomSize': False, 'source': profile['capabilitySource']}
+            profile_constraints = {kind: {**profile['capabilities'],
+                **((image_constraints(profile['model']) or {'allowCustomSize': True, 'verified': False})
+                   if profile['capabilitySource'] == 'legacy_configuration' else {'verified': False, 'allowCustomSize': False}),
+                'source': profile['capabilitySource']}
                 for kind, purpose in (('image.generate', 'imageGenerate'), ('image.edit', 'imageEdit'))
                 if (profile := bundle.snapshot['profiles'].get(purpose)) is not None}
     definitions = deepcopy(list(DEFINITIONS.values()))
@@ -152,7 +154,9 @@ def list_definitions(image_model_name: str | None = None, *, profile_constraints
         selected = (profile_constraints or {}).get(item['type'], constraints)
         if selected:
             item['capabilities']['imageConstraints'] = deepcopy(selected)
-            if selected.get('supportedSizes'):
+            current_size = item['defaults']['config'].get('size')
+            if (selected.get('supportedSizes') and current_size not in selected['supportedSizes']
+                    and not (selected.get('allowCustomSize') and isinstance(current_size, str) and 'x' in current_size)):
                 item['defaults']['config']['size'] = selected['supportedSizes'][0]
             if selected.get('maxReferenceImages') is not None:
                 item['inputSchema']['properties']['references']['maxItems'] = max(0,
@@ -164,4 +168,8 @@ def get_definition(node_type: str, version: int):
     definition = DEFINITIONS.get((node_type, version))
     if definition is None:
         raise ValueError(f'Unsupported node definition: {node_type} v{version}')
+    if node_type in {'image.generate', 'image.edit'}:
+        from .model_runtime import active_bundle
+        if active_bundle.get() is not None:
+            return next(item for item in list_definitions() if item['type'] == node_type and item['version'] == version)
     return definition

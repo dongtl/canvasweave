@@ -315,10 +315,31 @@ export function makeMessage(role: Message['role'], text: string, refs: ResultRef
   return { id: uuid(), role, text, refs, createdAt: now(), ...(runId?{runId}:{}) };
 }
 
-export type ConversationEventInput = Pick<ConversationEvent,'id'|'type'|'text'|'toolName'|'toolCallId'|'relatedRunId'|'commandId'|'nodeIds'|'problem'|'resolvesToolCallIds'|'resolutionScope'|'readAssets'>;
+export type ConversationEventInput = Pick<ConversationEvent,'id'|'type'|'text'|'toolName'|'toolCallId'|'relatedRunId'|'commandId'|'nodeIds'|'problem'|'resolvesToolCallIds'|'resolutionScope'|'readAssets'|'modelObservation'>;
+function validateModelObservation(raw:unknown):NonNullable<ConversationEvent['modelObservation']>{
+  const hex=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+  if(!object(raw)||Object.keys(raw).some(k=>!['id','snapshotId','profileId','requestedProvider','requestedModel','evidenceBoundary','images','status','submission','observation','providerRequestId'].includes(k))||
+    !nonempty(raw.id,128)||!nonempty(raw.snapshotId,128)||!nonempty(raw.profileId,128)||!nonempty(raw.requestedModel,200)||
+    (raw.requestedProvider!==undefined&&!nonempty(raw.requestedProvider,100))||!['provider_request','gateway_request'].includes(String(raw.evidenceBoundary))||
+    !['submitted','observed','not_checked'].includes(String(raw.status))||!['not_sent','sent','unknown'].includes(String(raw.submission))||
+    (raw.observation!==undefined&&(!nonempty(raw.observation,100000)))||(raw.status==='observed'&&!nonempty(raw.observation,100000))||
+    (raw.providerRequestId!==undefined&&!nonempty(raw.providerRequestId,200))||!Array.isArray(raw.images)||raw.images.length<1||raw.images.length>20)
+    fail('INVALID_MODEL_OBSERVATION','视觉观察回执格式无效');
+  for(const image of (raw as Record<string,unknown>).images as unknown[]){
+    if(!object(image)||Object.keys(image).some(k=>!['assetId','version','sourceHash','pixelsSha256','crop','documentImageIndex'].includes(k))||!hex(image.pixelsSha256)||
+      (image.assetId!==undefined&&!nonempty(image.assetId,128))||(image.sourceHash!==undefined&&!hex(image.sourceHash))||
+      (image.version!==undefined&&!(nonempty(image.version,128)||Number.isSafeInteger(image.version)&&Number(image.version)>0))||
+      (image.crop!==undefined&&(!Array.isArray(image.crop)||image.crop.length!==4||image.crop.some(x=>typeof x!=='number'||!Number.isFinite(x))))||
+      (image.documentImageIndex!==undefined&&(!Number.isSafeInteger(image.documentImageIndex)||Number(image.documentImageIndex)<0)))
+      fail('INVALID_MODEL_OBSERVATION','视觉观察图片身份无效');
+  }
+  return structuredClone(raw) as unknown as NonNullable<ConversationEvent['modelObservation']>;
+}
 export function validateConversationEvent(value: unknown): ConversationEventInput {
   if (!object(value) || !nonempty(value.id,128) || !['text.delta','tool.started','tool.completed','tool.failed','canvas.focus','status'].includes(String(value.type))) fail('INVALID_EVENT','Conversation event is invalid');
   const input=value as Record<string,unknown>;
+  const modelObservation=input.modelObservation===undefined?undefined:validateModelObservation(input.modelObservation);
+  if(modelObservation&&input.type!=='status')fail('INVALID_MODEL_OBSERVATION','视觉观察必须单独登记');
   if(input.text!==undefined && typeof input.text!=='string') fail('INVALID_EVENT','Event text is invalid');
   if(input.toolName!==undefined && !nonempty(input.toolName,128)) fail('INVALID_EVENT','Tool name is invalid');
   for(const key of ['toolCallId','relatedRunId','commandId'])if(input[key]!==undefined&&!nonempty(input[key],128))fail('INVALID_EVENT','Event correlation is invalid');
@@ -345,5 +366,5 @@ export function validateConversationEvent(value: unknown): ConversationEventInpu
       const ref=raw as NonNullable<ConversationEvent['readAssets']>[number];return {assetId:ref.assetId,kind:ref.kind,...(ref.version!==undefined?{version:ref.version}:{}),...(ref.sha256?{sha256:ref.sha256}:{})};
     });
   }
-  return {id:input.id as string,type:input.type as ConversationEvent['type'],...(input.text!==undefined?{text:input.text as string}:{}),...(input.toolName?{toolName:input.toolName as string}:{}),...(input.toolCallId?{toolCallId:input.toolCallId as string}:{}),...(input.relatedRunId?{relatedRunId:input.relatedRunId as string}:{}),...(input.commandId?{commandId:input.commandId as string}:{}),...(input.nodeIds?{nodeIds:input.nodeIds as string[]}: {}),...(problem?{problem}:{}),...(readAssets?{readAssets}:{}),...(input.resolvesToolCallIds?{resolvesToolCallIds:[...new Set(input.resolvesToolCallIds as string[])],resolutionScope:input.resolutionScope as string}:{})};
+  return {id:input.id as string,type:input.type as ConversationEvent['type'],...(modelObservation?{modelObservation}:{}),...(input.text!==undefined?{text:input.text as string}:{}),...(input.toolName?{toolName:input.toolName as string}:{}),...(input.toolCallId?{toolCallId:input.toolCallId as string}:{}),...(input.relatedRunId?{relatedRunId:input.relatedRunId as string}:{}),...(input.commandId?{commandId:input.commandId as string}:{}),...(input.nodeIds?{nodeIds:input.nodeIds as string[]}: {}),...(problem?{problem}:{}),...(readAssets?{readAssets}:{}),...(input.resolvesToolCallIds?{resolvesToolCallIds:[...new Set(input.resolvesToolCallIds as string[])],resolutionScope:input.resolutionScope as string}:{})};
 }

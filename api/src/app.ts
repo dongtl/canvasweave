@@ -16,8 +16,11 @@ import {englishErrorMessage,englishErrors,localeFromHeader} from './locale.js';
 import { workflowOperationContract } from './workflow-operations.js';
 import {AgentExecutionClient, type AgentExecutionResponse} from './agent-http.js';
 import {canvasNodeSize, findNodePosition, layoutSources} from './canvas-layout.js';
+import {ModelService} from './models.js';
+import {registerModelRoutes} from './model-routes.js';
 
 export interface AppConfig {
+  models?:ModelService;
   logger?: AppLogger;
   databasePath?: string;
   databaseAutoMigrate?: boolean;
@@ -142,6 +145,7 @@ export async function createApp(config: AppConfig = {}) {
   };
   registerWorkspaceRoutes(app,store,internal,emit,config,runId=>sendCancellation(runId,runId));
   registerCanvasRoutes(app,store,internal,emit);
+  registerModelRoutes(app,store);
   registerPromptRoutes(app,store);
   const emitStaleness=async(taskId:string)=>{for(const record of await store.listNodeRuns(taskId))emit(taskId,'node-run.updated',record);};
   const eventQuery=(query:Record<string,unknown>)=>{
@@ -188,6 +192,36 @@ export async function createApp(config: AppConfig = {}) {
       if (!definitions.every(value=>object(value) && nonempty(value.type,128) && Number.isSafeInteger(value.version) && Number(value.version)>0 &&
         nonempty(value.label,300) && nonempty(value.category,128) && typeof value.description==='string' &&
         object(value.inputSchema) && object(value.outputSchema) && object(value.defaults))) fail('INVALID_NODE_CATALOG','Node catalog is invalid',502);
+      if(config.models){
+        const settings=await store.modelSettings();
+        for(const raw of definitions){
+          if(!object(raw)||!['image.generate','image.edit'].includes(String(raw.type)))continue;
+          const purpose=raw.type==='image.edit'?'imageEdit':'imageGenerate';
+          let id=settings.bindings[purpose];if(id==='follow_image_generate')id=settings.bindings.imageGenerate;
+          const profile=settings.catalog.profiles.find(p=>p.id===id);
+          const capabilities=object(raw.capabilities)?raw.capabilities:{};
+          const legacyConstraints=object(capabilities.imageConstraints)?capabilities.imageConstraints:undefined;
+          delete capabilities.imageConstraints;
+          capabilities.selectedModel=profile?{id:profile.id,label:profile.label,model:profile.model,available:profile.available}:
+            {id:null,available:false};
+          if(profile){
+            const legacy=profile.capabilitySource==='legacy_configuration';
+            const constraints={...profile.capabilities,verified:false,allowCustomSize:legacy,
+              ...(legacy?legacyConstraints:{}),source:profile.capabilitySource};
+            capabilities.imageConstraints=constraints;
+            const defaults=raw.defaults as Record<string,unknown>;
+            const config=object(defaults.config)?defaults.config:{};
+            if(Array.isArray(profile.capabilities.supportedSizes)&&profile.capabilities.supportedSizes.length&&
+              !profile.capabilities.supportedSizes.includes(config.size)&&!(legacy&&typeof config.size==='string'&&config.size.includes('x')))
+              config.size=profile.capabilities.supportedSizes[0];
+            defaults.config=config;
+            const properties=(raw.inputSchema as {properties?:Record<string,Record<string,unknown>>}).properties;
+            if(properties?.references&&typeof profile.capabilities.maxReferenceImages==='number')properties.references.maxItems=
+              Math.max(0,profile.capabilities.maxReferenceImages-(purpose==='imageEdit'?1:0));
+          }
+          raw.capabilities=capabilities;
+        }
+      }
       return { definitions };
     } catch (error) {
       if (error instanceof ApiError) throw error;
@@ -663,4 +697,10 @@ export async function createApp(config: AppConfig = {}) {
   app.addHook('preClose', app.stopWorker);
   app.addHook('onClose', async () => { try { await agentExecution.close(); } finally { await store.close(); } });
   return app;
+}
+
+/** Normal service startup always captures model choices; embedders may inject a service. */
+export async function createConfiguredApp(config:AppConfig={}){
+  return createApp({...config,models:config.models??(config.agentUrl&&config.internalToken?
+    new ModelService(config.agentUrl,config.internalToken):undefined)});
 }

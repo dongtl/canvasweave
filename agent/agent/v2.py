@@ -731,13 +731,17 @@ class V2Executor:
                     'warnings': warnings, 'needs_visual_review': bool(warnings)}}
         if kind == 'llm':
             refs = inputs.get('images') or []
+            original_images = [self.api.asset(task_id, ref['assetId']) for ref in refs]
             content = ([{'type': 'text', 'text': inputs['prompt']}] +
-                       [{'type': 'image_url', 'image_url': {'url': image_uri(self.api.asset(task_id, ref['assetId']))}}
-                        for ref in refs]) if refs else inputs['prompt']
+                       [{'type': 'image_url', 'image_url': {'url': image_uri(raw)}} for raw in original_images]) if refs else inputs['prompt']
+            identities = [{**{'assetId': ref['assetId'], 'sourceHash': hashlib.sha256(raw).hexdigest()},
+                **({'version': version} if (version := assets.get(ref['assetId'], {}).get('version', ref.get('version'))) is not None else {})}
+                for ref, raw in zip(refs, original_images)]
             self.ensure_running()
             try:
                 selected_model = self.vision_model if refs and self.vision_model is not None else self.model
-                response = selected_model.invoke([HumanMessage(content=content)])
+                response = selected_model.invoke([HumanMessage(content=content,
+                    additional_kwargs={'canvasweave_images': identities} if identities else {})])
             except Exception as exc:
                 if _known_rejection(exc): raise ValueError('Text model rejected the request') from None
                 raise UnknownSubmission('文本模型请求结果尚不确定，请先核实服务商记录，勿自动重发。') from exc

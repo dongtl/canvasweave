@@ -162,7 +162,9 @@ class ModelRegistry:
         return {'schemaVersion': 1, 'revision': self.revision, 'profiles': profiles, 'defaults': deepcopy(self.defaults),
                 'managerUrl': self.manager_url or None, 'legacy': self.legacy}
 
-    def resolve(self, bindings=None, required=None, expected_revision=None):
+    def resolve(self, bindings=None, required=None, expected_revision=None, binding_version=0):
+        if type(binding_version) is not int or binding_version < 0:
+            raise ModelConfigurationError('Invalid model selection version')
         if expected_revision is not None and expected_revision != self.revision:
             raise ModelConfigurationError('Model catalogue changed; reload the selection', code='MODEL_CATALOG_CHANGED')
         required = required or []
@@ -183,7 +185,7 @@ class ModelRegistry:
                 raise ModelConfigurationError('The selected profile does not declare the required capability', code='MODEL_CAPABILITY_UNAVAILABLE', purpose=purpose)
             if purpose.startswith('image') and profile['mode'] == 'gateway' and profile['gateway'].get('singleSubmission') is not True:
                 raise ModelConfigurationError('Image gateway must use a verified single-submission route', code='MODEL_GATEWAY_UNVERIFIED', purpose=purpose)
-        snapshot = {'schemaVersion': 1, 'catalogRevision': self.revision, 'bindings': selected, 'profiles': profiles, 'localOnly': False}
+        snapshot = {'schemaVersion': 1, 'catalogRevision': self.revision, 'bindingVersion': binding_version, 'bindings': selected, 'profiles': profiles, 'localOnly': False}
         snapshot['id'] = fingerprint(snapshot)
         return snapshot
 

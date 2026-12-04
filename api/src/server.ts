@@ -1,4 +1,4 @@
-import { createApp } from './app.js';
+import { createConfiguredApp, type createApp } from './app.js';
 import { loadServerConfig } from './config.js';
 import { createLogger } from './logging.js';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +28,7 @@ try {
   logger=createLogger({...config.logging,secrets:config.getLogSecrets()});
   logger.info('service.starting','正在启动 API 服务',{environment:config.environment,pid:process.pid,nodeVersion:process.version,host:config.host,port:config.port,
     database:'sqlite',workerEnabled:config.app.workerEnabled,storage:'local',logDirectory:config.logging.directory});
-  app=await createApp({...config.app,logger});
+  app=await createConfiguredApp({...config.app,logger});
   await app.listen({host:config.host,port:config.port});
   await app.startWorker();
   logger.info('service.ready','API 服务启动完成',{host:config.host,port:config.port});

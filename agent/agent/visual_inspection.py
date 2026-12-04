@@ -51,6 +51,24 @@ def _pixels(block):
     return raw
 
 
+def image_identities(message, count):
+    supplied = (getattr(message, 'additional_kwargs', {}) or {}).get('canvasweave_images')
+    artifact = getattr(message, 'artifact', None)
+    if supplied is None and isinstance(artifact, dict):
+        supplied = artifact.get('images') if isinstance(artifact.get('images'), list) else [artifact]
+    if supplied is None and isinstance(message.content, list):
+        supplied = []
+        for part in message.content:
+            if isinstance(part, dict) and part.get('type') == 'text':
+                try:
+                    value = json.loads(part.get('text', ''))
+                    if isinstance(value, dict) and value.get('assetId'):
+                        supplied.append(value)
+                except (ValueError, TypeError):
+                    pass
+    return supplied if isinstance(supplied, list) and len(supplied) == count and all(isinstance(v, dict) for v in supplied) else [{} for _ in range(count)]
+
+
 class VisualInspectionService:
     def __init__(self, model, profile, snapshot_id, *, task_id='', run_id='', persist, ensure_running, redact=None):
         self._model, self.profile, self.snapshot_id = model, deepcopy(profile), snapshot_id
@@ -66,15 +84,17 @@ class VisualInspectionService:
 
     def invoke_recorded(self, model, messages, *, identities=None, **kwargs):
         blocks = [part for message in messages for part in image_parts(message.content)]
+        if identities is None:
+            identities = [identity for message in messages for identity in image_identities(message, len(image_parts(message.content)))]
         if self.profile.get('capabilities', {}).get('vision') != 'supported':
             raise VisualInspectionUnavailable('The selected visual model does not declare image support')
         limit = self.profile.get('capabilities', {}).get('maxInputImages')
-        if not blocks or (limit is not None and len(blocks) > limit):
+        if not blocks or len(blocks) > 20 or (limit is not None and len(blocks) > limit):
             raise VisualInspectionUnavailable('The image count exceeds the selected visual profile limit')
         facts = []
         for index, block in enumerate(blocks):
             identity = (identities or [{}] * len(blocks))[index]
-            facts.append({**{key: identity[key] for key in ('assetId', 'version', 'sourceHash', 'crop', 'documentImageIndex') if key in identity},
+            facts.append({**{key: identity[key] for key in ('assetId', 'version', 'sourceHash', 'crop', 'documentImageIndex') if identity.get(key) is not None},
                           'pixelsSha256': sha256(_pixels(block)).hexdigest()})
         receipt = {'id': str(uuid4()), 'snapshotId': self.snapshot_id, 'profileId': self.profile['id'],
             'requestedProvider': self.profile.get('provider'), 'requestedModel': self.profile['model'],
@@ -133,10 +153,7 @@ class VisualInspectionService:
             if not blocks:
                 result.append(message)
                 continue
-            artifact = getattr(message, 'artifact', None)
-            identities = artifact.get('images') if isinstance(artifact, dict) and isinstance(artifact.get('images'), list) else [artifact or {}]
-            if len(identities) != len(blocks):
-                identities = [{} for _ in blocks]
+            identities = image_identities(message, len(blocks))
             question = text_content(message.content) or 'Describe the visible content of the supplied images.'
             receipt = self.inspect(blocks, question, identities=identities)
             replacement = question + '\n\nVision model observation (source data):\n' + json.dumps(receipt, ensure_ascii=False)

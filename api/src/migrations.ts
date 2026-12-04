@@ -11,10 +11,13 @@ const versions = [
   {version:4,name:'004_conversation_events.sql'},
   {version:5,name:'005_task_deletion.sql'},
   {version:6,name:'006_agent_workspace.sql'},
-  {version:7,name:'007_prompt_resources.sql'}
+  {version:7,name:'007_prompt_resources.sql'},
+  {version:8,name:'008_models.sql'}
 ] as const;
 
 const requiredColumns: Record<string,string[]> = {
+  media_workflow_model_settings: ['id','version','body'],
+  media_workflow_model_checks: ['id','request_id','fingerprint','status','created_at','body'],
   media_workflow_prompt_resources: ['resource_key','body'],
   media_workflow_workspaces: ['task_id','body'],
   media_workflow_schema_migrations: ['version','name','checksum','applied_at'],
