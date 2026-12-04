@@ -1,4 +1,10 @@
 export const enModels:Record<string,string>={
+ '档案已更改，此记录仅适用于当时的模型与连接。':'Profile changed. This check applies only to the captured model and connection.',
+ '未保存型号信息':'Model identity was not recorded',
+ '供应商请求编号':'Provider request ID',
+ '本次使用模型':'Model for this operation',
+ '这些预设由管理员声明，实际支持情况请测试确认。':'These presets are declared by the administrator. Verify support with the selected model.',
+ '此用途未配置可用模型，请先检查模型设置。':'No model is available for this purpose. Check model settings first.',
  '模型设置':'Model settings',
  '对话与规划':'Chat & planning',
  '看图与审阅':'Image understanding & review',

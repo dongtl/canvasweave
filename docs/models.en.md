@@ -31,9 +31,11 @@ OPENAI_API_KEY=your-own-key
 
 5. Restart the Agent, then open **Model settings** in the navigation or workspace menu. Select a profile for each purpose and save.
 
+For new vision profiles, declare `maxInputImages`. Optional `maxImageBytes` and `maxPixels` impose stricter input budgets; the application always caps each image at 25 MiB and 30 million pixels. Those are local transport limits, not a promise of provider support. Missing vision count policy blocks pixels before submission.
+
 The `agent/config/` directory and real environment files are ignored by Git. Do not place credentials in profile labels, IDs, model IDs or URLs. URLs must not contain passwords, query strings or fragments. Relative manifest paths resolve from `agent/` in source runs and `/app/` in the container.
 
-For Docker, create `agent/.env` before starting, even for local-only use. Compose mounts this file read-only as `/app/models.env` and `agent/config/` as `/app/config/`. The Agent reads only the model allowlist and manifest-referenced credential names. It does not import service addresses or internal tokens from that model file. Compose's `--env-file agent/.env` separately supplies interpolation such as `INTERNAL_TOKEN`; the API and Agent must use the same token.
+For Docker, create `agent/.env` before starting, even for local-only use. Compose mounts this file read-only as `/app/models.env` and `agent/config/` as `/app/config/`. The Agent reads only the model allowlist and manifest-referenced credential names. It does not import service addresses or internal tokens from that model file. The fixed legacy Ark field allowlist also passes defined shell/Compose values through; unset entries do not inject an empty override over the mounted file. Compose's `--env-file agent/.env` separately supplies interpolation such as `INTERNAL_TOKEN`; the API and Agent must use the same token.
 
 Existing installations can leave `MODEL_PROFILES_FILE` blank and retain `VOLCENGINE_API_KEY` / `ARK_API_KEY`, `DEMO_TEXT_MODEL`, `IMAGE_MODEL` and `ARK_BASE_URL`. An enterprise endpoint is used exactly as entered. Unknown endpoint limits are not inferred from its name.
 
@@ -48,7 +50,7 @@ Existing installations can leave `MODEL_PROFILES_FILE` blank and retain `VOLCENG
 
 Vision can follow chat only if that profile declares vision support. Editing can follow image generation only if it declares editing. **Disabled** is explicit: work requiring that purpose fails before a model submission. Upload, direct image replacement, local layout, grids and export need no model.
 
-A text-only main model can use a separate vision model. Pixels go to the vision profile; the main model receives its recorded textual observations. Observations record the snapshot, profile and pixel hashes. Missing or failed visual inspection stays unverified. An image input being sent does not prove every detail was used or the result is accurate.
+A text-only main model can use a separate vision model. A vision-capable main model is audited in its own call, without adding a second call. Persisted observations are reused for historical messages; an explicit new view action inspects again. Pixels go to the vision profile; the main model receives its recorded textual observations. Observations record the snapshot, profile and pixel hashes. Missing or failed visual inspection stays unverified. An image input being sent does not prove every detail was used or the result is accurate.
 
 ### API forms
 
@@ -108,6 +110,8 @@ BIFROST_ENCRYPTION_KEY=your-long-random-persistent-encryption-secret
 ```sh
 docker compose --env-file agent/.env -f api/deploy/compose.yaml -f api/deploy/compose.models.yaml --profile models up --build -d
 ```
+
+The sample upstream timeout is 600 seconds, exceeding the image adapter’s 480-second request deadline; the application proxy permits 1800 seconds.
 
 The management port is bound to host loopback, 8088. Configuration and usage metadata use a separate local named volume. Content logging and raw payload storage are disabled in the sample. The config file is authoritative on startup; changes through the UI may be reset by that file on the next restart.
 

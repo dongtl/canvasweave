@@ -19,7 +19,7 @@ def manifest():
         {'id': 'chat', 'connectionId': 'primary', 'model': 'account-chat', 'apiFlavor': 'chat_completions',
          'capabilities': {'tools': True, 'vision': False}},
         {'id': 'vision', 'connectionId': 'pictures', 'model': 'account-vision', 'apiFlavor': 'gemini_generate_content',
-         'capabilities': {'vision': True}},
+         'capabilities': {'vision': True, 'maxInputImages': 4}},
         {'id': 'image', 'connectionId': 'pictures', 'model': 'account-image', 'apiFlavor': 'gemini_generate_content',
          'capabilities': {'generate': True, 'edit': True, 'references': True, 'maxReferenceImages': 4,
                           'supportedSizes': ['1024x1024']}},
@@ -48,6 +48,23 @@ class ModelsTests(unittest.TestCase):
         for key in ('file-main', 'file-images', 'TEST_MAIN_KEY', 'TEST_IMAGE_KEY'):
             self.assertNotIn(key, public)
         self.assertIn('file-main', settings.log_secrets)
+
+    def test_all_public_projection_fields_reject_loaded_model_and_internal_secrets(self):
+        for field in ('manager', 'connection', 'gateway', 'internal'):
+            data = manifest()
+            env = {}
+            if field == 'manager': env['MODEL_MANAGER_URL'] = 'https://manager.invalid/file-main'
+            if field == 'internal':
+                env.update(INTERNAL_TOKEN='synthetic-internal-secret', MODEL_MANAGER_URL='https://manager.invalid/synthetic-internal-secret')
+            if field == 'connection':
+                data['connections'][0]['id'] = 'file-main'
+                data['profiles'][0]['connectionId'] = 'file-main'
+            if field == 'gateway':
+                data['connections'][0].update(mode='gateway', gateway={'type':'file-main','version':'test','singleSubmission':False})
+            with self.subTest(field=field), self.assertRaises(ModelConfigurationError) as caught:
+                self.registry(data, env)
+            self.assertNotIn('file-main', str(caught.exception))
+            self.assertNotIn('synthetic-internal-secret', str(caught.exception))
 
     def test_model_env_fields_are_whitelisted_and_process_values_win(self):
         registry, settings, root = self.registry()

@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {Db} from './database.js';
 import {ApiError,object,nonempty} from './domain.js';
 import type {ExecuteRequest,Run,ModelPurpose,ModelBindings,ModelProfile,ModelCatalog,ModelSelectionSnapshot,ModelSettings,ModelCheckRequest,ModelCheck} from './contracts.js';
-import {executionNodeIds} from './conversation-state.js';
+import {executionWithAncestors} from './acceptance.js';
 
 export const modelPurposes:ModelPurpose[]=['main','vision','imageGenerate','imageEdit'];
 const profileKeys=new Set(['id','label','connectionId','connectionRevision','provider','mode','baseUrl','gateway','model','apiFlavor','revision','capabilitySource','capabilities','available']);
@@ -61,10 +61,16 @@ export function requiredModelPurposes(run:Run,input:ExecuteRequest):ModelPurpose
     const selected=graph.nodes.filter(n=>!run.nodeId||n.id===run.nodeId);
     return [...new Set(selected.flatMap(n=>n.type==='plan'?['main' as const]:n.type==='image'&&n.data.strategy!=='preserve'?[(n.data.strategy==='edit'?'imageEdit':'imageGenerate') as ModelPurpose]:[]))];
   }
-  const ids=executionNodeIds(run,graph);
-  const selected=graph.nodes.filter(n=>ids.includes(n.id)&&!input.reuseOutputs?.[n.id]);
+  const ids=executionWithAncestors(graph,run,input.reuseOutputs);
+  const selected=graph.nodes.filter(n=>ids.has(n.id)&&!input.reuseOutputs?.[n.id]);
+  const hasImages=(value:unknown):boolean=>{
+    if(!object(value))return false;
+    if(value.type==='constant')return Array.isArray(value.content)?value.content.length>0:!!value.content;
+    if(value.type==='collection'&&Array.isArray(value.content))return value.content.some(hasImages);
+    return true; // Resolve dynamic bindings conservatively at execution.
+  };
   return [...new Set(selected.flatMap(n=>n.type==='llm'?[
-    (n.data.inputsValues?.images?'vision':'main') as ModelPurpose]:n.type==='image.generate'?['imageGenerate' as const]:n.type==='image.edit'?['imageEdit' as const]:[]))];
+    (hasImages(n.data.inputsValues?.images)?'vision':'main') as ModelPurpose]:n.type==='image.generate'?['imageGenerate' as const]:n.type==='image.edit'?['imageEdit' as const]:[]))];
 }
 
 export class ModelService{

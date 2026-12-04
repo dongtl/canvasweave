@@ -67,7 +67,7 @@ class ProviderImageModel:
                 raise ValueError(f'This request contains {count} references; this profile permits {limit}')
         sizes = caps.get('supportedSizes')
         if size is None:
-            size = sizes[0] if sizes else None
+            size = '1728x2304' if legacy else sizes[0] if sizes else None
         if not legacy and (not sizes or size not in sizes):
             raise ValueError('Choose a size explicitly supported by the selected image profile')
         if size != 'auto':
@@ -78,6 +78,9 @@ class ProviderImageModel:
             _image(raw)
             if len(raw) > caps.get('maxImageBytes', 25 * 1024 * 1024):
                 raise ValueError('Reference image exceeds the selected model input limit')
+            with Image.open(io.BytesIO(raw)) as image:
+                if image.width*image.height > caps.get('maxPixels',30_000_000):
+                    raise ValueError('Reference image exceeds the selected pixel limit')
         return size
 
     @staticmethod
@@ -114,11 +117,15 @@ class ProviderImageModel:
             try:
                 self.last_receipt['submission'] = 'sent'
                 result = delegate.generate(prompt, references, size=size, preserve_reference=preserve_reference, background_only=background_only)
-                self.last_receipt.update(getattr(delegate, 'last_receipt', {}) or {})
                 return result
             except UnknownSubmission:
                 self.last_receipt['submission'] = 'unknown'
                 raise
+            finally:
+                outer_boundary = 'gateway_request' if self.profile.get('mode') == 'gateway' else 'provider_request'
+                self.last_receipt.update(getattr(delegate, 'last_receipt', {}) or {})
+                self.last_receipt.update(evidenceBoundary=outer_boundary,requestedProvider=self.profile['provider'],
+                    requestedModel=self.model,profileId=self.profile['id'],profileRevision=self.profile.get('revision'))
         base = self.profile['baseUrl'].rstrip('/')
         headers = {'Authorization': 'Bearer ' + self._credential}
         body = {'model': self.model, 'prompt': effective, 'size': size, 'n': 1, 'output_format': 'png'}

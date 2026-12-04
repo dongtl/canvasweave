@@ -35,6 +35,45 @@ def profile(flavor='openai_images'):
 
 
 class ModelImagesTests(unittest.TestCase):
+    def test_reference_dimensions_obey_declared_pixel_limit_before_submission(self):
+        data=profile();data['capabilities']['maxPixels']=200
+        adapter,seen=self.adapter(data)
+        with self.assertRaises(ValueError):adapter.generate('Reference this',[FIRST],size='1024x1024')
+        self.assertEqual(seen,[])
+
+    def test_legacy_omitted_size_keeps_original_pixel_default(self):
+        data=profile('ark_images');data.update(provider='volcengine',model='doubao-seedream-4-5-test',capabilitySource='legacy_configuration')
+        data['capabilities']['supportedSizes']=['2K','4K']
+        adapter,_=self.adapter(data)
+        self.assertEqual(adapter.validate('Keep legacy framing',[],None),'1728x2304')
+
+    def test_ark_delegate_failure_keeps_request_id_and_outer_gateway_boundary(self):
+        for fails in (False,True):
+            data=profile('ark_images');data.update(provider='openai_compatible',mode='gateway',gateway={'singleSubmission':True})
+            adapter,_=self.adapter(data)
+            def generate(*a,**k):
+                if fails:raise UnknownSubmission('accepted')
+                return OUTPUT
+            delegate=SimpleNamespace(generate=generate,last_receipt={'requestedProvider':'volcengine','providerRequestId':'known-ark-request','evidenceBoundary':'provider_request','submission':'unknown' if fails else 'sent'})
+            with self.subTest(fails=fails),patch('agent.model_images.ImageModel',return_value=delegate):
+                if fails:
+                    with self.assertRaises(UnknownSubmission):adapter.generate('A shape',[],size='1024x1024')
+                else:adapter.generate('A shape',[],size='1024x1024')
+                self.assertEqual(adapter.last_receipt['providerRequestId'],'known-ark-request')
+                self.assertEqual(adapter.last_receipt['evidenceBoundary'],'gateway_request')
+                self.assertEqual(adapter.last_receipt['requestedProvider'],'openai_compatible')
+
+    def test_static_and_resolved_edit_preflight_use_edit_profile_not_ark_generator(self):
+        from agent.v2 import V2Executor,validate_executable_graph
+        from test_v2 import node
+        for size in ('1024x1024','auto'):
+            data=profile();data['capabilities']['supportedSizes']=['1024x1024','auto']
+            adapter,_=self.adapter(data,operation='edit')
+            router=SimpleNamespace(model='doubao-seedream-4-5-test',for_operation=lambda kind:adapter)
+            target=node('edit','image.edit',{'image':{'type':'constant','content':{'assetId':'source'}},'prompt':{'type':'constant','content':'Change color'}},{'size':size,'preserveReference':True})
+            with self.subTest(size=size):
+                validate_executable_graph({'schemaVersion':2,'nodes':[target],'edges':[]},image_model_name=router)
+                V2Executor(SimpleNamespace(),image_model=router)._preflight_paid(target,target['data']['config'],{'image':{'assetId':'source'},'prompt':'Change color'}, {'source':{'mimeType':'image/png'}})
     def adapter(self, data=None, response=None, **kwargs):
         seen = []
         def handle(request):

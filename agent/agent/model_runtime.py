@@ -147,7 +147,7 @@ class RunModelBundle:
         with self._lock:
             if 'main' not in self._values:
                 raw = self._raw('main')
-                self._values['main'] = InspectionChatModel(raw, self.inspection) if self._separate_vision else raw
+                self._values['main'] = InspectionChatModel(raw,self.inspection,mode='bridge' if self._separate_vision else 'audit')
             return self._values['main']
 
     @property

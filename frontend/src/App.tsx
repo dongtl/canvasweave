@@ -139,21 +139,25 @@ export function App() {
     const readCanvasGeometry = useRef<(() => CanvasGeometry) | null>(null);
     const [rawDefinitions, setDefinitions] = useState<NodeDefinition[]>([]), [catalogError, setCatalogError] = useState(""), [catalogLoading, setCatalogLoading] = useState(true);
     const definitions=useMemo(()=>localizeDefinitions(rawDefinitions,locale),[rawDefinitions,locale]);
+    const catalogRequest=useRef(0);
     const loadDefinitions = useCallback(async () => {
+        const requestNumber=++catalogRequest.current;
         setCatalogLoading(true);
         setCatalogError("");
         try {
             const result = await api.nodeDefinitions();
+            if(requestNumber!==catalogRequest.current)return;
             if (!Array.isArray(result.definitions) || !result.definitions.length)
                 throw new Error(tr("\u5F53\u524D\u6CA1\u6709\u53EF\u7528\u7684\u8282\u70B9\u5B9A\u4E49"));
             setDefinitions(result.definitions);
         }
         catch (e) {
+            if(requestNumber!==catalogRequest.current)return;
             setDefinitions([]);
             setCatalogError((e as Error).message);
         }
         finally {
-            setCatalogLoading(false);
+            if(requestNumber===catalogRequest.current)setCatalogLoading(false);
         }
     }, []);
     useEffect(() => {
@@ -1633,6 +1637,6 @@ export function App() {
         </ol>
       </Modal>}
       {agentSettingsOpen && <AgentSettings close={() => setAgentSettingsOpen(false)}/>}
-      {modelSettingsOpen && <ModelSettings close={()=>setModelSettingsOpen(false)}/>}
+      {modelSettingsOpen && <ModelSettings close={()=>setModelSettingsOpen(false)} onSaved={loadDefinitions}/>}
     </div>);
 }

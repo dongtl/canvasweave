@@ -210,3 +210,22 @@ test('legacy Ark catalog keeps supported existing default tier and custom-size c
   assert.equal(result.defaults.config.size,'2K');
   assert.equal(result.capabilities.imageConstraints.allowCustomSize,true);
 });
+
+test('production manual output captures models for every unpinned upstream dependency',async t=>{
+ const {app,task}=await fixture(t);
+ const make=(id:string,type:string,inputsValues:any)=>({id,type,definitionVersion:1,position:{x:0,y:0},data:{label:id,inputsValues,config:{size:'1024x1024',count:1}}});
+ const patched=await app.inject({method:'PATCH',url:`/api/tasks/${task.id}/graph`,payload:{expectedRevision:task.revision,operations:[
+  {type:'add_node',node:make('image','image.generate',{prompt:{type:'constant',content:'synthetic'}})},
+  {type:'add_node',node:make('final','output',{value:{type:'ref',content:['image','images']}})},
+  {type:'set_edges',edges:[{sourceNodeID:'image',targetNodeID:'final'}]}
+ ]}});assert.equal(patched.statusCode,200);
+ const result=await app.inject({method:'POST',url:`/api/tasks/${task.id}/runs`,payload:{operation:'execute',scope:'node',nodeId:'final'}});
+ assert.equal(result.statusCode,200);assert.equal(result.json().modelSnapshot.localOnly,false);assert.equal(result.json().modelSnapshot.profiles.imageGenerate.id,'image-a');
+});
+
+test('known-empty LLM image input requires main even when vision is disabled',async t=>{
+ const {app,task,state}=await fixture(t);state.catalog.defaults.vision=null as any;
+ const patched=await app.inject({method:'PATCH',url:`/api/tasks/${task.id}/graph`,payload:{expectedRevision:task.revision,operations:[{type:'add_node',node:{id:'writer',type:'llm',position:{x:0,y:0},definitionVersion:1,data:{label:'writer',inputsValues:{prompt:{type:'constant',content:'write'},images:{type:'constant',content:[]}},config:{modelId:'default'}}}}]}});assert.equal(patched.statusCode,200);
+ const result=await app.inject({method:'POST',url:`/api/tasks/${task.id}/runs`,payload:{operation:'execute',scope:'node',nodeId:'writer'}});
+ assert.equal(result.statusCode,200);assert.equal(result.json().modelSnapshot.localOnly,false);assert.equal(result.json().modelSnapshot.profiles.main.id,'main-a');
+});

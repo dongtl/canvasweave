@@ -4,13 +4,13 @@ import {useLocale} from './i18n-react';
 import {Modal} from './dialogs';
 import {api,ApiError} from './api';
 import type {ModelCheck,ModelCheckRequest,ModelPurpose} from './generated/contracts';
-import {checkBudget,initialModelState,modelChoices,modelPurposes,modelReducer,purposeLabels,sameBindings,selectionErrors} from './model-settings';
+import {checkBudget,checkIdentity,initialModelState,modelChoices,modelPurposes,modelReducer,purposeLabels,sameBindings,selectionErrors} from './model-settings';
 import './ModelSettings.css';
 const hints:Record<ModelPurpose,string>={main:'理解要求、规划步骤并调用工具',vision:'读取图片内容和核对结果；可独立于对话模型',imageGenerate:'从文字或参考图片生成新图片',imageEdit:'根据选中的图片和要求生成修改候选'};
 const capLabels:Record<ModelCheckRequest['capability'],string>={tools:'工具调用',vision:'图片理解',generate:'图片生成',references:'参考图输入',edit:'图片修改'};
 const roleForCap:Record<ModelCheckRequest['capability'],ModelPurpose>={tools:'main',vision:'vision',generate:'imageGenerate',references:'imageGenerate',edit:'imageEdit'};
 const statuses:Record<ModelCheck['status'],string>={running:'测试进行中',succeeded:'检查通过',failed:'检查未通过',unknown:'调用结果待核实'};
-export function ModelSettings({close}:{close():void}){
+export function ModelSettings({close,onSaved}:{close():void;onSaved?():void|Promise<void>}){
  useLocale();
  const [state,dispatch]=useReducer(modelReducer,initialModelState),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [profileId,setProfileId]=useState(''),[capability,setCapability]=useState<ModelCheckRequest['capability']>('tools');
@@ -26,7 +26,7 @@ export function ModelSettings({close}:{close():void}){
  const canCheck=!!profile&&modelChoices([profile],roleForCap[capability]).length>0&&(capability!=='references'||profile.capabilities.references==='supported');
  const requestClose=()=>{if(busy)return;if(dirty)setLeave(true);else close();};
  async function save(){if(!base||!draft||flight.current)return;const sent={...draft};flight.current=true;setBusy(true);setError('');setNotice('');
-  try{const value=await api.saveModelSettings(base.version,sent,base.catalog.revision);if(alive.current){dispatch({type:'saved',sent,value});setNotice('已保存。新任务使用此选择，已有运行保留原模型。');}}
+  try{const value=await api.saveModelSettings(base.version,sent,base.catalog.revision);if(alive.current){dispatch({type:'saved',sent,value});await onSaved?.();setNotice('已保存。新任务使用此选择，已有运行保留原模型。');}}
   catch(e){if(alive.current){setError((e as Error).message);if(e instanceof ApiError&&(e.code==='MODEL_SETTINGS_CONFLICT'||e.code==='MODEL_CATALOG_CHANGED'))await reload();}}
   finally{flight.current=false;if(alive.current)setBusy(false);}
  }
@@ -67,7 +67,7 @@ export function ModelSettings({close}:{close():void}){
      <div className="model-test-buttons"><button disabled={!canCheck||busy} onClick={()=>void check(false)}>{tr('检查配置 · 不调用模型')}</button><button disabled={!canCheck||busy} onClick={()=>setConfirm(true)}>{tr('真实调用测试…')}</button></div>
      {confirm&&<div className="model-confirm" role="alert"><p>{tr('将测试 {name} 的{capability}，最多发起 {count} 次模型调用，可能计费。',{name:profile?.label,capability:tr(capLabels[capability]),count:budget})}</p><small>{tr('次数为应用发出的调用数。网关或供应商内部执行情况以其账单和日志为准。')}</small><div><button onClick={()=>setConfirm(false)}>{tr('取消')}</button><button className="primary" onClick={()=>void check(true)} disabled={busy}>{tr('确认测试')}</button></div></div>}
      <p className="model-hint">{tr('单次测试通过不代表所有尺寸、参考数量和任务都能成功。')}</p>
-     <details open={checks.length>0}><summary>{tr('最近测试记录')} · {checks.length}</summary><div className="model-checks">{checks.map(row=><article key={row.id}><strong>{base.catalog.profiles.find(p=>p.id===row.profileId)?.label??row.profileId} · {tr(capLabels[row.capability])}</strong><span>{tr(statuses[row.status])} · {row.live?tr('真实测试'):tr('配置检查')}</span><small>{new Date(row.createdAt).toLocaleString()} · {tr('已发起 {count} 次调用',{count:row.calls??'?'})}</small>{row.code&&<code>{row.code}</code>}{row.status==='unknown'&&<p>{tr('请求可能已被接收，请先核实；系统不会自动重试。')}</p>}</article>)}</div></details>
+     <details open={checks.length>0}><summary>{tr('最近测试记录')} · {checks.length}</summary><div className="model-checks">{checks.map(row=>{const tested=checkIdentity(row,base.catalog);return <article key={row.id}><strong>{tested.label} · {tr(capLabels[row.capability])}</strong><span>{tr(statuses[row.status])} · {row.live?tr('真实测试'):tr('配置检查')}</span><small>{new Date(row.createdAt).toLocaleString()} · {tr('已发起 {count} 次调用',{count:row.calls??'?'})}</small><code>{tested.model??tr('未保存型号信息')} · {tested.revision?.slice(0,12)??'?'}</code>{tested.stale&&<p>{tr('档案已更改，此记录仅适用于当时的模型与连接。')}</p>}{row.receipt?.providerRequestId&&<code>{tr('供应商请求编号')}：{row.receipt.providerRequestId}</code>}{row.code&&<code>{row.code}</code>}{row.status==='unknown'&&<p>{tr('请求可能已被接收，请先核实；系统不会自动重试。')}</p>}</article>;})}</div></details>
     </section>
     <details className="model-admin"><summary>{tr('管理员：连接与密钥配置')}</summary><p>{tr('在 agent/.env 中设置 MODEL_PROFILES_FILE 和档案引用的密钥变量，重启 Agent 后刷新。浏览器只保存档案编号。')}</p><p>{tr('参考 docs/models.md 或 docs/models.en.md 的单密钥示例。')}</p>{base.catalog.managerUrl&&<a href={base.catalog.managerUrl} target="_blank" rel="noreferrer">{tr('打开模型网关管理页面')} ↗</a>}</details>
    </>}

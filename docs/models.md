@@ -31,9 +31,11 @@ OPENAI_API_KEY=你自己的密钥
 
 5. 重启 Agent，打开导航或工作空间菜单中的“模型设置”，分别选择用途并保存。
 
+新视觉档案需要声明 `maxInputImages`。可用 `maxImageBytes`、`maxPixels` 设置更严格的输入预算；应用始终限制单张图片不超过 25 MiB 和 3000 万像素。这是本地传输上限，不代表厂商能力保证。缺少视觉数量策略时，会在传图前阻止调用。
+
 `agent/config/` 和真实环境文件已被 Git 忽略。不要把密钥填进标签、编号、型号或 URL。URL 禁止密码、查询参数和片段。源码启动时相对档案路径以 `agent/` 为基准，容器内以 `/app/` 为基准。
 
-Docker 启动前也要创建 `agent/.env`，仅使用本地功能时可保留空密钥。Compose 只读挂载该文件为 `/app/models.env`，配置目录为 `/app/config/`。Agent 只从模型文件读取白名单字段及档案引用的密钥变量，不导入其中的服务地址、内部令牌。Compose 的 `--env-file agent/.env` 单独用于 `INTERNAL_TOKEN` 等插值；API 和 Agent 的令牌必须一致。
+Docker 启动前也要创建 `agent/.env`，仅使用本地功能时可保留空密钥。Compose 只读挂载该文件为 `/app/models.env`，配置目录为 `/app/config/`。Agent 只从模型文件读取白名单字段及档案引用的密钥变量，不导入其中的服务地址、内部令牌。固定白名单中的旧火山字段也保留 shell/Compose 值透传；没有定义的项不会注入空值覆盖挂载文件。Compose 的 `--env-file agent/.env` 单独用于 `INTERNAL_TOKEN` 等插值；API 和 Agent 的令牌必须一致。
 
 旧配置可以保持 `MODEL_PROFILES_FILE` 为空，继续使用 `VOLCENGINE_API_KEY` / `ARK_API_KEY`、`DEMO_TEXT_MODEL`、`IMAGE_MODEL`、`ARK_BASE_URL`。企业 Endpoint 按原值调用，未知 Endpoint 不根据名字猜测能力上限。
 
@@ -48,7 +50,7 @@ Docker 启动前也要创建 `agent/.env`，仅使用本地功能时可保留空
 
 看图可以跟随对话，但该档案必须声明视觉能力；修改可以跟随生图，但必须声明修改能力。“暂不使用”是明确关闭该用途：需要它的任务会在发出模型请求前被拒绝。上传、直接替换、排版、网格合图和导出不需要模型。
 
-主模型没有视觉能力时，可以单独配置视觉模型。图片像素交给视觉模型，主模型接收持久保存的文字观察；记录包含任务快照、档案和图片指纹。观察缺失或失败仍显示未核验。已传图不代表模型采用了每个细节，也不证明结果准确。
+主模型没有视觉能力时，可以单独配置视觉模型。主模型自身看图时，也在同一次调用中记录视觉证据，不增加一次模型调用；历史消息复用已保存观察，明确的新看图操作才重新检查。图片像素交给视觉模型，主模型接收持久保存的文字观察；记录包含任务快照、档案和图片指纹。观察缺失或失败仍显示未核验。已传图不代表模型采用了每个细节，也不证明结果准确。
 
 ### API 形式
 
@@ -108,6 +110,8 @@ BIFROST_ENCRYPTION_KEY=持久保存的随机加密口令
 ```sh
 docker compose --env-file agent/.env -f api/deploy/compose.yaml -f api/deploy/compose.models.yaml --profile models up --build -d
 ```
+
+示例上游超时为 600 秒，覆盖图片适配器的 480 秒请求期限，应用代理允许 1800 秒。
 
 管理端口只绑定本机 8088，配置和用量元数据用独立本地卷。示例关闭内容日志和原始请求存储。配置文件在启动时具有优先权，管理页面的修改可能在下次启动时被文件覆盖。
 

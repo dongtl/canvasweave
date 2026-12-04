@@ -13,13 +13,14 @@ const vite=await createServer({configFile:false,cacheDir:cache,plugins:[react()]
 const profile=(id,caps,flavor)=>({id,label:id,connectionId:'fake',connectionRevision:'a'.repeat(64),revision:id[0].repeat(64),provider:'openai',mode:'direct',baseUrl:'https://provider.invalid/v1',gateway:{},model:'test-'+id,apiFlavor:flavor,capabilitySource:'administrator',capabilities:caps,available:true});
 const profiles=[profile('main',{tools:'supported',vision:'supported'},'chat_completions'),profile('image',{generate:'supported',edit:'supported',references:'supported',supportedSizes:['1024x1024'],maxReferenceImages:2},'openai_images')];
 let settings={version:0,bindings:{main:'main',vision:'follow_main',imageGenerate:'image',imageEdit:'follow_image_generate'},catalog:{schemaVersion:1,revision:'a'.repeat(64),profiles,defaults:{main:'main',vision:'follow_main',imageGenerate:'image',imageEdit:'follow_image_generate'},legacy:false,managerUrl:null},checks:[]};
-let browser,conflict=false,releaseSave;
+let browser,conflict=false,releaseSave,definitionReads=0;
 try{
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN});
  const page=await browser.newPage({locale:'en-US',viewport:{width:1440,height:1000}});page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname;
+  if(path==='/api/node-definitions'){definitionReads++;return route.fulfill({json:{definitions:[]}});}
   if(path==='/api/model-settings'){
-   if(req.method()==='PATCH'){const body=req.postDataJSON();writes.push({path,body});if(conflict){conflict=false;settings={...settings,version:settings.version+1};return route.fulfill({status:409,json:{error:{code:'MODEL_SETTINGS_CONFLICT',message:'Model choices changed elsewhere.'}}});}
+   if(req.method()==='PATCH'){const body=req.postDataJSON();writes.push({path,body});if(conflict){conflict=false;settings={...settings,version:settings.version+1,bindings:{...settings.bindings,imageEdit:'image'}};return route.fulfill({status:409,json:{error:{code:'MODEL_SETTINGS_CONFLICT',message:'Model choices changed elsewhere.'}}});}
     if(releaseSave)await new Promise(resolve=>{releaseSave=resolve;});settings={...settings,version:settings.version+1,bindings:body.bindings};
    }return route.fulfill({json:settings});
   }
@@ -31,8 +32,8 @@ try{
  await dialog.locator('#model-imageEdit').selectOption('');await dialog.locator('#model-imageEdit').evaluate(el=>window.__modelSelect=el);
  await dialog.getByRole('combobox',{name:'Language',exact:true}).selectOption('zh-CN');assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');assert(await dialog.locator('#model-imageEdit').evaluate(el=>el===window.__modelSelect));checks.push('Language changes preserve draft and DOM controls');
  await dialog.getByRole('button',{name:'刷新目录与记录',exact:true}).click();await dialog.getByRole('button',{name:'保存模型选择',exact:true}).waitFor({state:'visible'});assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');
- conflict=true;await dialog.getByRole('button',{name:'保存模型选择',exact:true}).click();await dialog.getByRole('button',{name:'已对照，保留我的选择'}).waitFor();assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');assert(await dialog.getByRole('button',{name:'保存模型选择',exact:true}).isDisabled());
- await dialog.getByRole('button',{name:'已对照，保留我的选择'}).click();await dialog.getByRole('button',{name:'保存模型选择',exact:true}).click();await dialog.getByText('已保存。新任务使用此选择，已有运行保留原模型。',{exact:true}).waitFor();assert.equal(settings.bindings.imageEdit,null);checks.push('CAS conflict retains draft, requires comparison, saves latest version');
+ const beforeSaveDefinitions=definitionReads;conflict=true;await dialog.getByRole('button',{name:'保存模型选择',exact:true}).click();await dialog.getByRole('button',{name:'已对照，保留我的选择'}).waitFor();assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');assert(await dialog.getByRole('button',{name:'保存模型选择',exact:true}).isDisabled());
+ await dialog.getByRole('button',{name:'已对照，保留我的选择'}).click();await dialog.getByRole('button',{name:'保存模型选择',exact:true}).click();await dialog.getByText('已保存。新任务使用此选择，已有运行保留原模型。',{exact:true}).waitFor();assert.equal(settings.bindings.imageEdit,null);assert(definitionReads>beforeSaveDefinitions,'Saving models must reload active canvas definitions');checks.push('CAS conflict retains draft, requires comparison, saves latest version');
  await dialog.getByRole('combobox',{name:'测试档案',exact:true}).selectOption('main');await dialog.getByRole('button',{name:'检查配置 · 不调用模型'}).click();await dialog.getByText('检查通过 · 配置检查',{exact:true}).waitFor();assert.equal(writes.at(-1).body.maxCalls,0);
  const before=writes.length;await dialog.getByRole('button',{name:'真实调用测试…',exact:true}).click();assert.equal(writes.length,before);await dialog.getByRole('button',{name:'取消',exact:true}).click();assert.equal(writes.length,before);
  await dialog.getByRole('button',{name:'真实调用测试…',exact:true}).click();await dialog.getByRole('button',{name:'确认测试',exact:true}).click();await dialog.getByText('检查通过 · 真实测试',{exact:true}).waitFor();assert.equal(writes.at(-1).body.maxCalls,2);assert.equal(writes.at(-1).body.live,true);checks.push('Zero automatic calls; local check budget zero; live test requires explicit confirmation');

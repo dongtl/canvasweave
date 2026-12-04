@@ -26,6 +26,46 @@ class ProbeChat:
 
 
 class ModelChecksTests(unittest.TestCase):
+    def test_tool_probe_releases_forced_choice_after_tool_result(self):
+        registry = self.registry()
+        class StrictChoice(ProbeChat):
+            def bind_tools(self, tools, **kwargs):
+                parent = self
+                class Bound:
+                    def invoke(self, messages, **ignored):
+                        if kwargs.get('tool_choice') in ('any', 'required'):
+                            parent.calls.append(messages)
+                            return AIMessage(content='',tool_calls=[{'name':'model_check_echo','args':{'value':'canvasweave-probe'},'id':'strict'}])
+                        return parent.invoke(messages)
+                return Bound()
+        model = StrictChoice()
+        result = run_model_check(registry,self.body(registry,'tools'),client_factory=lambda *a:model)
+        self.assertEqual((result['status'],result['calls']),('succeeded',2))
+
+    def test_free_reference_check_validates_two_reference_budget_without_call(self):
+        registry=self.registry()
+        registry._profiles['image']['capabilities']['maxReferenceImages']=1
+        result=run_model_check(registry,self.body(registry,'references',False),client_factory=lambda *a:self.fail('No call'))
+        self.assertEqual((result['status'],result['calls']),('failed',0))
+
+    def test_transmitted_vision_probe_timeout_stays_unknown(self):
+        registry=self.registry()
+        registry._profiles['vision']['capabilities']['maxInputImages']=2
+        result=run_model_check(registry,self.body(registry,'vision'),client_factory=lambda *a:SimpleNamespace(invoke=lambda *a,**k:(_ for _ in ()).throw(TimeoutError('synthetic timeout'))))
+        self.assertEqual((result['status'],result['calls']),('unknown',1))
+
+    def test_vision_probe_does_not_pass_on_tool_calls_without_an_observation(self):
+        registry=self.registry()
+        result=run_model_check(registry,self.body(registry,'vision'),client_factory=lambda *a:ProbeChat())
+        self.assertEqual((result['status'],result['calls']),('failed',1))
+
+    def test_unknown_image_probe_keeps_request_receipt(self):
+        registry=self.registry()
+        def factory(profile,key,**kwargs):
+            return ProviderImageModel(profile,key,transport=httpx.MockTransport(lambda request:httpx.Response(503,headers={'x-request-id':'known-unknown-request'},json={})),**kwargs)
+        result=run_model_check(registry,self.body(registry,'generate'),image_factory=factory)
+        self.assertEqual(result['status'],'unknown')
+        self.assertEqual(result['receipt']['providerRequestId'],'known-unknown-request')
     def registry(self):
         fixture = test_models.ModelsTests()
         self.addCleanup(fixture.doCleanups)

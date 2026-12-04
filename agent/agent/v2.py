@@ -300,6 +300,18 @@ def validate_executable_graph(graph, scope='all', node_id=None, image_model_name
     return nodes, order, incoming
 
 
+def _operation_image_model(model, kind):
+    if hasattr(model, 'for_operation'):
+        return model.for_operation(kind)
+    # Tool validation runs in the same captured bundle, even when older callers
+    # supplied only the legacy model-name argument.
+    from .model_runtime import active_bundle
+    bundle = active_bundle.get()
+    if bundle is not None:
+        return bundle.images.for_operation(kind)
+    return model
+
+
 def _validate_execution_nodes(nodes, order, image_model_name):
     for selected_id in order:
         selected = nodes[selected_id]
@@ -309,6 +321,8 @@ def _validate_execution_nodes(nodes, order, image_model_name):
             if definition['inputSchema']['properties'][field]['extra']['binding'] == 'inputsValues' and field not in values:
                 raise ValueError(f'Missing required input: {selected_id}.{field}')
         if selected['type'] in {'image.generate', 'image.edit'}:
+            image_model = _operation_image_model(image_model_name, selected['type'])
+            actual_name = getattr(image_model, 'model', image_model)
             config = {**definition['defaults']['config'], **((selected.get('data') or {}).get('config') or {})}
             label = redact(str((selected.get('data') or {}).get('label') or selected_id)).replace('\n', ' ')[:80]
             size = config.get('size')
@@ -317,7 +331,10 @@ def _validate_execution_nodes(nodes, order, image_model_name):
                 ('{{' in size and _COMPOSED_SIZE.fullmatch(size) is not None))
             if not dynamic_size:
                 try:
-                    validate_size(size, image_model_name)
+                    if hasattr(image_model,'validate'):
+                        image_model.validate('Validate image parameters',1 if selected['type']=='image.edit' else 0,size)
+                    else:
+                        validate_size(size, actual_name)
                 except ValueError as exc:
                     raise NodePreflightError(selected_id, 'size', label, str(exc)) from None
             reference_binding = values.get('references')
@@ -329,7 +346,11 @@ def _validate_execution_nodes(nodes, order, image_model_name):
                     refs = _flatten_members(item['content'] for item in reference_binding['content'] if item['type'] == 'constant')
                 if isinstance(refs, list):
                     try:
-                        validate_reference_count(len(refs) + (1 if selected['type'] == 'image.edit' else 0), image_model_name)
+                        count=len(refs) + (1 if selected['type'] == 'image.edit' else 0)
+                        if hasattr(image_model,'validate'):
+                            image_model.validate('Validate reference parameters',count,None if dynamic_size else size)
+                        else:
+                            validate_reference_count(count, actual_name)
                     except ValueError as exc:
                         raise NodePreflightError(selected_id, 'references', label, str(exc)) from None
             if selected['type'] == 'image.generate':
@@ -483,7 +504,7 @@ class V2Executor:
                     key for key in order
                     if nodes[key]['type'] == 'condition' and key not in targets and key not in reuse)
             executable = [key for key in order if key in execution_ids and key not in inactive and key not in reuse]
-            _validate_execution_nodes(nodes, executable, getattr(self.image_model, 'model', None))
+            _validate_execution_nodes(nodes, executable, self.image_model)
             if canvas_run and any(nodes[key]['type'] in _PAID and key not in targets for key in executable):
                 raise ValueError('画布操作缺少已固定的上游结果，不能隐式重新调用模型。')
         except NodePreflightError as exc:
@@ -655,7 +676,9 @@ class V2Executor:
         else:
             if self.image_model is None: raise ValueError('Image model is unavailable')
             size = config.get('size')
-            validate_size(size, getattr(self.image_model, 'model', None))
+            selected_model = _operation_image_model(self.image_model,kind)
+            if not hasattr(selected_model,'validate'):
+                validate_size(size,getattr(selected_model,'model',None))
             count = config.get('count', 1) if kind == 'image.generate' else 1
             if isinstance(count, bool) or not isinstance(count, int) or count < 1:
                 raise ValueError('Invalid image count')
@@ -671,8 +694,8 @@ class V2Executor:
                 raise ValueError('参考输入不是图片素材。文档 ID 不能作为图片输入，也不能通过改写 mimeType 冒充图片；'
                                  '请先执行 document.extract，再绑定其中实际选中的图片素材。')
         if kind != 'llm':
-            validate_reference_count(len(refs), getattr(self.image_model, 'model', None))
-            selected_model = self.image_model.for_operation(kind) if hasattr(self.image_model, 'for_operation') else self.image_model
+            if not hasattr(selected_model,'validate'):
+                validate_reference_count(len(refs),getattr(selected_model,'model',None))
             if hasattr(selected_model, 'validate'):
                 selected_model.validate(inputs['prompt'], len(refs), config.get('size'))
             if config.get('preserveReference', True) and not refs:
@@ -743,6 +766,7 @@ class V2Executor:
                 response = selected_model.invoke([HumanMessage(content=content,
                     additional_kwargs={'canvasweave_images': identities} if identities else {})])
             except Exception as exc:
+                if getattr(exc,'submission',None)=='not_sent':raise
                 if _known_rejection(exc): raise ValueError('Text model rejected the request') from None
                 raise UnknownSubmission('文本模型请求结果尚不确定，请先核实服务商记录，勿自动重发。') from exc
             try:

@@ -179,6 +179,13 @@ export function LiteralInput({
   );
 }
 /** Configuration controls shared by inline cards and the node settings dialog. */
+export function ModelProfileNote({definition}:{definition:NodeDefinition}){
+  useLocale();
+  const value=definition.capabilities?.selectedModel;
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const model=value as Record<string,unknown>;
+  return <small className="model-profile-note">{tr('本次使用模型')}：{typeof model.label==='string'?model.label:''} {typeof model.model==='string'?model.model:''}{model.available===false?' · '+tr('此用途未配置可用模型，请先检查模型设置。'):''}</small>;
+}
 export function ConfigInput({ name, definition, schema, value, onChange, assets = [] }: {
   name: string;
   definition: NodeDefinition;
@@ -193,6 +200,8 @@ export function ConfigInput({ name, definition, schema, value, onChange, assets 
     const selected = typeof value === "string" ? value : "";
     const preset = constraints?.supportedSizes.includes(selected);
     return <>
+      <ModelProfileNote definition={definition}/>
+      {constraints?.verified===false&&<small>{tr('这些预设由管理员声明，实际支持情况请测试确认。')}</small>}
       {constraints && <select aria-label={tr("图像尺寸预设")} value={preset ? selected : "__custom"} onChange={event => onChange(event.target.value === "__custom" ? "" : event.target.value)}>
         {constraints.supportedSizes.map(size => <option key={size} value={size}>{size}</option>)}
         {constraints.allowCustomSize ? <option value="__custom">{tr("自定义宽高")}</option> : !preset && <option value="__custom" disabled>{tr("请选择支持的尺寸")}</option>}

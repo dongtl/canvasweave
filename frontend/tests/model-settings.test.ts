@@ -17,7 +17,7 @@ test('stale async responses cannot replace the newest settings or draft',()=>{
 });
 test('CAS conflict keeps all edits and requires explicit confirmation against latest version',()=>{
  let s=modelReducer(loaded(),{type:'change',purpose:'imageEdit',value:null});
- s=modelReducer(s,{type:'load',seq:2});s=modelReducer(s,{type:'loaded',seq:2,value:settings(1)});
+ s=modelReducer(s,{type:'load',seq:2});s=modelReducer(s,{type:'loaded',seq:2,value:{...settings(1),bindings:{...settings().bindings,imageEdit:'image'}}});
  assert.equal(s.conflict,true);assert.equal(s.draft?.imageEdit,null);assert.equal(s.base?.version,1);
  s=modelReducer(s,{type:'acknowledge'});assert.equal(s.conflict,false);
 });

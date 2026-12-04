@@ -42,6 +42,12 @@ services:
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-media-workflow-local}
       # Read only the model allowlist and manifest-referenced credentials.
       MODELS_ENV_FILE: /app/models.env
+      # Null means optional Compose/shell passthrough, not an empty override.
+      VOLCENGINE_API_KEY:
+      ARK_API_KEY:
+      DEMO_TEXT_MODEL:
+      IMAGE_MODEL:
+      ARK_BASE_URL:
       AGENT_CHECKPOINT_PATH: /app/data/checkpoints.sqlite
       LOG_DIR: /app/data/logs
     volumes:

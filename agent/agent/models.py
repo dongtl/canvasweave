@@ -76,10 +76,19 @@ class ModelRegistry:
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             raise ModelConfigurationError('Model profiles file is missing or invalid') from None
         self.revision = fingerprint({'connections': self._connections, 'profiles': self._profiles, 'defaults': self.defaults})
-        public_strings = [str(value) for profile in self._profiles.values()
-                          for value in (profile['id'], profile['label'], profile['model'], profile['baseUrl'])]
+        self._secrets = tuple(set(value for value in (*self._credentials.values(),
+            *getattr(settings, 'log_secrets', ()), getattr(settings, 'internal_token', '')) if value))
+        def strings(value):
+            if isinstance(value, str): yield value
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    yield str(key)
+                    yield from strings(item)
+            elif isinstance(value, (list, tuple)):
+                for item in value: yield from strings(item)
+        public_strings = list(strings(self.catalog()))
         if any(secret and any(secret == value or len(secret) >= 8 and secret in value for value in public_strings)
-               for secret in self._credentials.values()):
+               for secret in self._secrets):
             raise ModelConfigurationError('A credential was entered in a public model field; correct the local configuration')
 
     @staticmethod
@@ -213,7 +222,7 @@ class ModelRegistry:
         return value
 
     def redact(self, text):
-        for secret in self._credentials.values():
+        for secret in self._secrets:
             if secret:
                 text = text.replace(secret, '[REDACTED]')
         return text

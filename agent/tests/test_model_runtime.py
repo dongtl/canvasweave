@@ -38,6 +38,16 @@ class RecordingChatModel(BaseChatModel):
 
 
 class ModelRuntimeTests(unittest.TestCase):
+    def test_vision_capable_main_following_itself_is_still_audited_and_budgeted(self):
+        from test_visual_inspection import image_block
+        from agent.visual_inspection import VisualInspectionUnavailable
+        registry,_=self.setup_registry()
+        registry._profiles['chat']['capabilities'].update(vision='supported',maxInputImages=1)
+        main=RecordingChatModel(identity='multimodal')
+        bundle=build_model_bundle(registry,registry.resolve({'vision':'follow_main'},['main']),checkpointer=MemorySaver(),api=SimpleNamespace(conversation_event=lambda *a:None),ensure_running=lambda:None,emit=lambda e:None,task_id='t',run_id='r',client_factory=lambda *a:main)
+        with bundle:
+            with self.assertRaises(VisualInspectionUnavailable):bundle.main.invoke([HumanMessage(content=[image_block(),image_block()])])
+        self.assertEqual(main._seen,[])
     def setup_registry(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -112,6 +122,22 @@ class ModelRuntimeTests(unittest.TestCase):
         b = build_model_bundle(registry, registry.resolve({'imageGenerate': None, 'imageEdit': None}, ['main']),
             checkpointer=MemorySaver(), api=SimpleNamespace(), ensure_running=lambda: None, emit=lambda e: None)
         self.assertEqual(a.session_key, b.session_key)
+
+    def test_returning_to_previous_model_keeps_intervening_public_turns_only(self):
+        checkpoints=MemorySaver();seen=[]
+        def turn(namespace,run,message,history):
+            model=RecordingChatModel(identity='reply-'+namespace)
+            DeepConversation(model,checkpoints,session_namespace=namespace).respond('task',run,message,[],history,[],lambda e:None,lambda:None)
+            seen.append(model)
+        turn('A','r1','First decision',[])
+        history=[{'id':'u1','role':'user','text':'First decision','runId':'r1'},{'id':'a1','role':'assistant','text':'reply-A','runId':'r1'}]
+        turn('B','r2','Use navy',history+[{'id':'u2','role':'user','text':'Use navy','runId':'r2'}])
+        history += [{'id':'u2','role':'user','text':'Use navy','runId':'r2'},{'id':'a2','role':'assistant','text':'Confirmed navy while using B','runId':'r2'},{'id':'u3','role':'user','text':'Continue with A','runId':'r3'},{'id':'later','role':'user','text':'LATER_QUEUED_MUST_NOT_IMPORT','runId':'r4'}]
+        turn('A','r3','Continue with A',history)
+        sent=str(seen[-1]._seen[0])
+        self.assertIn('Confirmed navy while using B',sent)
+        self.assertNotIn('old-provider-only',sent)
+        self.assertNotIn('LATER_QUEUED_MUST_NOT_IMPORT',sent)
 
     def test_execute_entrypoint_uses_captured_model_and_restores_runtime_defaults(self):
         from test_v2 import Business, node

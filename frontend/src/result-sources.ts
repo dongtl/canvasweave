@@ -1,5 +1,22 @@
-import type {ActivityDetail,Asset,NodeRun,Run} from './generated/contracts';
+import type {ActivityDetail,Asset,NodeRun,Run,ModelReceipt} from './generated/contracts';
 import {outputAssetIds} from './node-model.ts';
+
+function validReceipt(value:unknown):value is ModelReceipt{
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const r=value as Record<string,unknown>,fields=['requestedProvider','requestedModel','reportedProvider','reportedModel','profileId','profileRevision','providerRequestId','evidenceBoundary','referenceHashes','referenceCount','userPrompt','effectivePrompt','size','operation','submission'];
+ return Object.keys(r).every(k=>fields.includes(k))&&['requestedProvider','requestedModel'].every(k=>typeof r[k]==='string'&&(r[k] as string).length>0)&&
+  ['provider_request','gateway_request'].includes(String(r.evidenceBoundary))&&['sent','unknown','not_sent'].includes(String(r.submission))&&
+  Array.isArray(r.referenceHashes)&&r.referenceHashes.length<=100&&r.referenceHashes.every(h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h))&&r.referenceCount===r.referenceHashes.length&&
+  typeof r.userPrompt==='string'&&r.userPrompt.length<=100000&&typeof r.effectivePrompt==='string'&&r.effectivePrompt.length<=200000&&
+  (r.size===null||typeof r.size==='string')&&['reportedProvider','reportedModel','providerRequestId','profileId','profileRevision','operation'].every(k=>r[k]===undefined||r[k]===null||typeof r[k]==='string'&&(r[k] as string).length<=200);
+}
+export function resultModelReceipt(asset:Asset,record:NodeRun|undefined):ModelReceipt|undefined{
+ if(Object.hasOwn(asset.metadata,'modelReceipt'))return validReceipt(asset.metadata.modelReceipt)?asset.metadata.modelReceipt:undefined;
+ if(!record||record.taskId!==asset.taskId||record.nodeId!==asset.nodeId)return;
+ const outputs=outputAssetIds(record.outputs);
+ // A batch's last request cannot be attributed to every saved output.
+ if(record.status==='succeeded'&&Number(record.config?.count??1)===1&&outputs.length===1&&outputs[0]===asset.id&&validReceipt(record.modelReceipt)&&record.modelReceipt.submission==='sent')return record.modelReceipt;
+}
 
 export function resultRecord(asset:Asset,records:NodeRun[]):NodeRun|undefined {
   const evidence=asset.metadata.executionEvidence;

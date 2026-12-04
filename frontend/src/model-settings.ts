@@ -1,4 +1,4 @@
-import type {ModelBindings,ModelPurpose,ModelProfile,ModelCatalog,ModelSettings,ModelCheckRequest,ModelReceipt} from './generated/contracts';
+import type {ModelBindings,ModelPurpose,ModelProfile,ModelCatalog,ModelSettings,ModelCheckRequest,ModelCheck,ModelReceipt} from './generated/contracts';
 export const modelPurposes:ModelPurpose[]=['main','vision','imageGenerate','imageEdit'];
 export const purposeLabels:Record<ModelPurpose,string>={main:'对话与规划',vision:'看图与审阅',imageGenerate:'图片生成',imageEdit:'图片修改'};
 const capabilities:Record<ModelPurpose,string>={main:'tools',vision:'vision',imageGenerate:'generate',imageEdit:'edit'};
@@ -17,6 +17,12 @@ export function selectionErrors(bindings:ModelBindings,catalog:ModelCatalog):Par
  }return errors;
 }
 export function checkBudget(capability:ModelCheckRequest['capability'],live:boolean){return live?(capability==='tools'?2:1):0;}
+export function checkIdentity(check:ModelCheck,catalog:ModelCatalog){
+ const purpose:ModelPurpose=check.capability==='tools'?'main':check.capability==='vision'?'vision':check.capability==='edit'?'imageEdit':'imageGenerate';
+ const captured=check.snapshot?.profiles?.[purpose],current=catalog.profiles.find(p=>p.id===check.profileId);
+ return {label:captured?.label??check.profileId,model:captured?.model??null,revision:captured?.revision??null,
+   stale:!captured||!current||current.revision!==captured.revision};
+}
 export function receiptSummary(receipt:ModelReceipt|undefined){if(!receipt)return;return {
  requested:receipt.requestedProvider+' / '+receipt.requestedModel,
  reported:receipt.reportedModel?[receipt.reportedProvider,receipt.reportedModel].filter(Boolean).join(' / '):null,
@@ -29,8 +35,17 @@ type Action={type:'load';seq:number}|{type:'loaded';seq:number;value:ModelSettin
 export function modelReducer(state:ModelDraftState,action:Action):ModelDraftState{
  switch(action.type){
  case 'load':return {...state,seq:action.seq,loading:true};
- case 'loaded':if(state.seq!==action.seq)return state;return {...state,base:action.value,draft:state.draft??{...action.value.bindings},loading:false,
-   conflict:state.conflict||!!(state.base&&state.base.version!==action.value.version&&!sameBindings(state.draft,action.value.bindings))};
+ case 'loaded':{
+   if(state.seq!==action.seq)return state;
+   const draft={...action.value.bindings};let collision=false;
+   for(const purpose of modelPurposes){
+     if(state.base&&state.draft&&state.draft[purpose]!==state.base.bindings[purpose]){
+       draft[purpose]=state.draft[purpose];
+       if(action.value.bindings[purpose]!==state.base.bindings[purpose]&&action.value.bindings[purpose]!==state.draft[purpose])collision=true;
+     }
+   }
+   return {...state,base:action.value,draft,loading:false,conflict:state.conflict||collision};
+ }
  case 'failed':return action.seq===state.seq?{...state,loading:false}:state;
  case 'change':return state.draft?{...state,draft:{...state.draft,[action.purpose]:action.value}}:state;
  case 'saved':return {...state,base:action.value,draft:sameBindings(state.draft,action.sent)?{...action.value.bindings}:state.draft,conflict:false};

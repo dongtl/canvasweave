@@ -16,10 +16,12 @@ export interface ImageConstraints {
 
 export function imageConstraints(definition: NodeDefinition): ImageConstraints | undefined {
   const value = definition.capabilities?.imageConstraints as ImageConstraints | undefined;
-  if (!value || value.verified === false || !Array.isArray(value.supportedSizes) || !value.supportedSizes.every(size => typeof size === "string") || typeof value.allowCustomSize !== "boolean") return;
-  if (![value.minPixels, value.maxPixels, value.minAspectRatio, value.maxAspectRatio, value.minCount].every(Number.isFinite)) return;
+  if (!value || !Array.isArray(value.supportedSizes) || !value.supportedSizes.every(size => typeof size === "string") || typeof value.allowCustomSize !== "boolean") return;
+  if(value.allowCustomSize&&value.verified===false)return;
+  // Preset-only administrator declarations are limits, even without verified Ark ranges.
+  if(value.allowCustomSize&&![value.minPixels,value.maxPixels,value.minAspectRatio,value.maxAspectRatio].every(Number.isFinite))return;
   if (value.maxCount !== undefined && !Number.isFinite(value.maxCount)) return;
-  return value;
+  return {...value,minCount:Number.isFinite(value.minCount)?value.minCount:1};
 }
 
 export function imageSizeError(value: unknown, constraints: ImageConstraints): string | undefined {

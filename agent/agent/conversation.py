@@ -17,6 +17,7 @@ from deepagents.middleware.skills import SkillsState
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain.agents.middleware import AgentMiddleware
 from langgraph.types import Overwrite
+from langgraph.checkpoint.base import empty_checkpoint
 from .model_context import ModelContextMiddleware
 from .diagnostics import event
 from .skill_audit import SkillReadAuditMiddleware
@@ -146,6 +147,21 @@ class DeepConversation:
         thread_id = task_id + (':specialist:' + thread_key if thread_key else ':deep-chat')
         if self.session_namespace:
             thread_id += ':' + self.session_namespace
+            if not specialist and not thread_key:
+                # A returned provider starts a chronological segment. Its old
+                # private checkpoint is retained, while canonical public turns
+                # seed the new segment (A -> B -> A must include B's decisions).
+                cursor_config={'configurable':{'thread_id':task_id+':model-segment-cursor','checkpoint_ns':''}}
+                cursor=self.checkpointer.get_tuple(cursor_config)
+                previous=cursor.checkpoint.get('channel_values',{}) if cursor else {}
+                segment=previous.get('segment') if previous.get('namespace')==self.session_namespace else None
+                if not segment:
+                    segment=hashlib.sha256((self.session_namespace+':'+run_id).encode()).hexdigest()[:24]
+                    checkpoint=empty_checkpoint()
+                    checkpoint['channel_values']={'namespace':self.session_namespace,'segment':segment}
+                    checkpoint['channel_versions']={'namespace':1,'segment':1}
+                    self.checkpointer.put(cursor_config,checkpoint,{'source':'update','step':0,'parents':{}},checkpoint['channel_versions'])
+                thread_id += ':segment:' + segment
         # Use Deep Agents' graph budget. A graph step includes middleware nodes,
         # so a small override can stop ordinary multi-page/tool work prematurely.
         config = {'configurable': {'thread_id': thread_id}}
