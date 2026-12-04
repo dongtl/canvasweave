@@ -9,6 +9,8 @@ import { captureDownstream, sourceContextError, type DownstreamSource } from "./
 import { contentGraph, restoreContentGraph, selectedImages, chatImageRefs, knownReceipt, unresolvedEdit, revealRelations } from "./canvas-actions";
 import type { CanvasSubmit, CanvasIntent } from "./api";
 import { FlowCanvas } from "./FlowCanvas";
+import {ImageGallery} from './ImageGallery';
+import {nodeGalleryImages,galleryImageKey,gallerySelection,emptyGalleryState,type GalleryImage,type GalleryState} from './image-gallery';
 import { Modal, CreateTask, NodeSettings, ImageViewer, } from "./dialogs";
 import { diffGraph, mergeGraph, resolveResult, continueDraft, instantiateWorkflow, mergeNodeEdit, } from "./graph";
 import { createCatalogNode, fieldLabels, outputAssetIds } from "./node-model";
@@ -228,6 +230,8 @@ export function App() {
         contentId?: string;
     } | null>(null);
     const viewing = viewer?.asset;
+    const gallerySessions=useRef(new Map<string,GalleryState>());
+    const [gallery,setGallery]=useState<{taskId:string;nodeId:string;initialAssetId?:string;initial:GalleryState}|null>(null);
     function setViewing(asset: Asset | null, contentId?: string) { setViewer(asset ? { asset, contentId } : null); }
     const [focus, setFocus] = useState<CanvasFocus | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [busy, setBusy] = useState(false), [workflowSaving, setWorkflowSaving] = useState(false), [draft, setDraft] = useState<Workflow | null>(null), [saving, setSaving] = useState(false);
     const [conversationEvents, setConversationEvents] = useState<ConversationEvent[]>([]), [agentWorkspace, setAgentWorkspace] = useState<AgentWorkspace | null>(null), [eventsError, setEventsError] = useState(""), [cancelling, setCancelling] = useState<string[]>([]), [deletingTasks, setDeletingTasks] = useState<string[]>([]);
@@ -1029,6 +1033,32 @@ export function App() {
         setViewing(null);
         setTimeout(() => requestInput.current?.focus(), 0);
     }
+    function browseImages(node:WorkflowNode,initialAssetId?:string) {
+        if(!taskId)return;
+        const key=JSON.stringify([taskId,node.id]);
+        setGallery({taskId,nodeId:node.id,initialAssetId,initial:gallerySessions.current.get(key)??emptyGalleryState()});
+    }
+    function useGalleryImages(items:GalleryImage[],mode:'chat'|'operation') {
+        const latest=current.current;
+        if(!gallery||!latest||latest.task.id!==gallery.taskId||activeTask.current!==gallery.taskId)
+            throw new Error(tr('当前项目已切换，请重新打开图片库。'));
+        const record=nodeExecution(gallery.nodeId,latest.task.graph,latest.nodeRuns,latest.runs).record;
+        const now=nodeGalleryImages(gallery.nodeId,latest.assets,latest.canvasImages??[],outputAssetIds(record?.outputs));
+        const selected=gallerySelection(now,items.map(galleryImageKey));
+        if(selected.staleCount||selected.items.length!==items.length||!latest.task.graph.nodes.some(n=>n.id===gallery.nodeId))
+            throw new Error(tr('图片或版本已变化，请在图片库中重新选择。'));
+        const views=selected.items.flatMap(item=>item.view?[item.view]:[]);
+        if(views.length!==items.length){
+            if(mode==='chat'&&items.length===1){setGallery(null);citeAsset(selected.items[0].asset);return;}
+            throw new Error(tr('此结果尚未关联画布位置，请逐张引用到对话。'));
+        }
+        editMessage({images:views,node:null,asset:null,picture:undefined});
+        setGallery(null);
+        setFocus(null);
+        setProjectView('canvas');
+        if(mode==='operation'){setDownstream(undefined);setAddOpen(true);setLayout(old=>window.innerWidth<780?'canvas':old==='chat'?'both':old);}
+        else {setLayout(window.innerWidth<780?'chat':'both');setTimeout(()=>requestInput.current?.focus(),0);}
+    }
     async function send() {
         if (!taskId || !request.trim() || busy || switching)
             return;
@@ -1221,6 +1251,13 @@ export function App() {
     const staleImages = snapshot ? stalePictureLabels(message, snapshot) : [];
     const selectedPictures = staleImages.length ? [] : selectedImages(snapshot?.canvasImages ?? [], imageIds);
     const displayGraph = graph && (relations ? graph : contentGraph(graph));
+    const galleryNode=gallery?.taskId===taskId?graph?.nodes.find(n=>n.id===gallery.nodeId):undefined;
+    const galleryItems=useMemo(()=>{
+        if(!galleryNode||!snapshot)return [];
+        const record=nodeExecution(galleryNode.id,snapshot.task.graph,snapshot.nodeRuns,snapshot.runs).record;
+        return nodeGalleryImages(galleryNode.id,snapshot.assets,snapshot.canvasImages??[],outputAssetIds(record?.outputs));
+    },[galleryNode,snapshot]);
+    useEffect(()=>{if(gallery&&!galleryNode)setGallery(null);},[gallery,galleryNode]);
     const activeRuns = snapshot?.runs.filter((r) => r.operation !== "delegate" && (r.status === "queued" || r.status === "running")) ?? [];
     const exports = snapshot?.assets.filter((a) => a.kind === "export" && a.mimeType.includes("zip")) ?? [];
     const failed = runNotice(snapshot?.runs ?? [], snapshot?.nodeRuns ?? [], graph);
@@ -1528,7 +1565,7 @@ export function App() {
                         const images = !multiple ? [image] : picked ? old.images.filter(item => item.id !== id) : [...old.images, image];
                         return { ...old, images, node: null, asset: null, picture: undefined };
                     });
-                }} clearImages={clearImageSelection} assets={snapshot.assets} focus={focus} onChange={visible => editGraph(relations ? visible : restoreContentGraph(graph, visible))} onEdit={setSettings} onCite={cite} onView={setViewing} onAdd={addOperation} onAddAfter={addAfter} onUpload={() => fileInput.current?.click()} onDescribe={() => { setLayout(window.innerWidth < 780 ? "chat" : "both"); requestAnimationFrame(() => requestInput.current?.focus()); }} onDelete={ids => void perform(() => removeNodes(ids))} deleting={busy || switching} definitions={definitions} nodeRuns={snapshot.nodeRuns ?? []} runs={snapshot.runs} onRun={node => void perform(() => runNode(node.id))}/>)}
+                }} clearImages={clearImageSelection} assets={snapshot.assets} focus={focus} onChange={visible => editGraph(relations ? visible : restoreContentGraph(graph, visible))} onEdit={setSettings} onCite={cite} onView={setViewing} onBrowseImages={browseImages} onAdd={addOperation} onAddAfter={addAfter} onUpload={() => fileInput.current?.click()} onDescribe={() => { setLayout(window.innerWidth < 780 ? "chat" : "both"); requestAnimationFrame(() => requestInput.current?.focus()); }} onDelete={ids => void perform(() => removeNodes(ids))} deleting={busy || switching} definitions={definitions} nodeRuns={snapshot.nodeRuns ?? []} runs={snapshot.runs} onRun={node => void perform(() => runNode(node.id))}/>)}
             <footer className="canvas-footer">
               <span>{tr("\u70B9\u9009\u56FE\u7247\u8FDB\u884C\u64CD\u4F5C\uFF0CShift \u53EF\u591A\u9009")}</span>
               <button type="button" onClick={() => setGuideOpen(true)}>{tr("\u753B\u5E03\u64CD\u4F5C\u5165\u95E8")}</button>
@@ -1540,6 +1577,7 @@ export function App() {
         </main>
       </>)}
       </div>
+      {gallery&&galleryNode&&<ImageGallery key={JSON.stringify([gallery.taskId,gallery.nodeId])} title={galleryNode.data.label} items={galleryItems} initial={gallery.initial} initialAssetId={gallery.initialAssetId} busy={busy||switching} remember={state=>gallerySessions.current.set(JSON.stringify([gallery.taskId,gallery.nodeId]),state)} close={()=>setGallery(null)} use={useGalleryImages}/>}
       {createOpen && (<CreateTask close={() => setCreateOpen(false)} created={(id) => {
                 setCreateOpen(false);
                 void changeTask(id);

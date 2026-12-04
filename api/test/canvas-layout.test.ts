@@ -195,12 +195,11 @@ test('two eight-image uploads reserve the initial card height without moving the
   const second = await upload(2);
   assert.equal(first.assets.length + second.assets.length, 16);
   assert.deepEqual(second.task.graph.nodes.slice(0, 2), first.task.graph.nodes);
-  // The headless browser measured these four-row input cards at 673 CSS px
-  // before zoom. Keep the later parser card outside the original image card.
+  // Previews now stop at two rows. Keep the parser outside that bounded card.
   const [input, , , parser] = second.task.graph.nodes;
   assert.ok(
     Math.abs(input.position.x - parser.position.x) >= 316 ||
-    parser.position.y >= input.position.y + 673 ||
+    parser.position.y >= input.position.y + canvasNodeSize(input).height ||
     parser.position.y + 220 <= input.position.y,
     JSON.stringify([input.position, parser.position]),
   );
@@ -212,9 +211,17 @@ test('existing input nodes with legacy IDs or untyped AssetRefs reserve possible
   for (const data of [
     {config: {assetIds: ids}},
     {inputsValues: {files: {type: 'constant' as const, content: ids.map(assetId => ({assetId}))}}},
-  ]) assert.ok(canvasNodeSize(input(data)).height >= 673);
+  ]) {
+    const size=canvasNodeSize(input(data));
+    assert.ok(size.height>=500&&size.height<673);
+    assert.deepEqual(size,canvasNodeSize(input({config:{assetIds:ids.slice(0,4)}})));
+  }
   const documents = {inputsValues: {files: {type: 'constant' as const, content: ids.map(assetId => ({assetId, mimeType: 'application/pdf'}))}}};
   assert.equal(canvasNodeSize(input(documents)).height, canvasNodeSize(input({})).height);
+});
+
+test('document extraction reserves room for the bounded image gallery even without a count setting',()=>{
+  assert.ok(canvasNodeSize({...node('extract'),type:'document.extract'}).height>=500);
 });
 
 test('canvas execution keeps an old position-only revision valid and rejects changed input text', async t => {

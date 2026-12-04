@@ -1,6 +1,7 @@
 import type {Asset, CanvasImageView} from './generated/contracts';
+import {CANVAS_IMAGE_PREVIEW_COUNT} from './generated/canvas-layout.ts';
 
-export const GALLERY_PREVIEW_COUNT=4;
+export const GALLERY_PREVIEW_COUNT=CANVAS_IMAGE_PREVIEW_COUNT;
 export const GALLERY_BATCH_SIZE=24;
 export interface GalleryImage {
   nodeId:string;

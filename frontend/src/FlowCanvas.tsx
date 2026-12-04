@@ -1,6 +1,7 @@
 import { t as tr, getLocale, localizedRecord } from './i18n';
 import { useLocale } from './i18n-react';
 import {nodeGalleryImages, GALLERY_PREVIEW_COUNT} from './image-gallery';
+import {ImageThumbnail} from './ImageThumbnail';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   EditorRenderer,
@@ -294,7 +295,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
               return <div className="image-tile" key={slot.id}><button className="image-slot" data-content-id={slot.id} aria-pressed={business.imageIds.includes(slot.id)}
                 aria-label={tr("选择图片：{name} · 第 {index} 张 · V{version}",{name:slot.label,index:slot.index+1,version:slot.current.version})}
                 onMouseDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();business.pickImage(slot.id,e.shiftKey||e.metaKey||e.ctrlKey);}}>
-                <img src={fileUrl({id:slot.current.assetId})} alt={current?.filename??slot.label} loading="lazy"/>
+                <ImageThumbnail key={slot.current.id} asset={current??gallery.find(i=>i.view?.id===slot.id)!.asset} alt={current?.filename??slot.label} unavailable={!current}/>
                 <span><strong>V{slot.current.version}</strong>  {tr("当前使用 ·")} {tr(originLabels[slot.current.origin])}{slot.candidateCount>0?tr(" · {count} 个候选",{count:slot.candidateCount}):""}</span>
               </button>{current&&<button className="enlarge-slot" aria-label={tr("放大查看{name}",{name:current.filename})} title={tr("放大查看当前文件")}
                 onMouseDown={e=>e.stopPropagation()} onClick={stop(()=>business.onView(current,slot.id))}><Maximize2 size={13}/></button>}</div>;
@@ -308,7 +309,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
                 onClick={stop(() => business.onView(image))}
                 aria-label={tr("放大查看{name}",{name:image.filename})}
               >
-                <img src={fileUrl(image)} alt={image.filename} loading="lazy" />
+                <ImageThumbnail asset={image}/>
               </button>
             ))}
           </div>

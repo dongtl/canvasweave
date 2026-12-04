@@ -10,6 +10,7 @@ const inset = {x: 64, y: 48};
 const width = 320;
 const height = 360;
 const defaultSize = {width, height};
+export const CANVAS_IMAGE_PREVIEW_COUNT=4;
 
 function inputImageCount(node: WorkflowNode): number {
   const inputs = node.data.inputsValues ?? {};
@@ -27,15 +28,16 @@ function inputImageCount(node: WorkflowNode): number {
 }
 
 export function canvasNodeSize(node: WorkflowNode): CanvasSize {
-  if (node.type === 'input') {
+  if (node.type === 'input' || node.type === 'source') {
     const count = inputImageCount(node);
     // Two image tiles share each row. Reserve room for the thumbnail,
     // version label, gaps and the surrounding card controls.
-    if (count) return {width, height: Math.max(440, 160 + Math.ceil(Math.min(count, 4) / 2) * 144)};
+    if (count) return {width, height: Math.max(440, 272 + Math.ceil(Math.min(count, CANVAS_IMAGE_PREVIEW_COUNT) / 2) * 144)};
   }
+  if(node.type==='document.extract')return {width,height:560};
   const value = node.data.config?.count;
   const count = typeof value === 'number' || typeof value === 'string' ? Number(value) : 1;
-  const imageRows = Math.ceil((Number.isFinite(count) ? Math.min(Math.max(count, 1), 4) : 1) / 2);
+  const imageRows = Math.ceil((Number.isFinite(count) ? Math.min(Math.max(count, 1), CANVAS_IMAGE_PREVIEW_COUNT) : 1) / 2);
   return {
     width,
     height: node.type.startsWith('image.') || node.type === 'source' ? 440 + 134 * (imageRows - 1) : height,

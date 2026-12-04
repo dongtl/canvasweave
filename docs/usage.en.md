@@ -32,6 +32,16 @@ New steps are placed in free space near their source image, or near the current 
 
 If an arrangement receipt is lost, the page first reads the latest coordinates. If another content change, such as a rename, invalidated the old request, inspect the current graph and arrange again using its latest state.
 
+## Browse a large set of images
+
+Multi-image nodes show the first four images in their original output order. Choose **View all images** to open a gallery over the current canvas. This preview limit keeps every asset available and does not choose which references a model will use.
+
+Filter by source file, page or filename. Click an image to enlarge it, use the left/right arrows to browse, and press Esc to return to the grid; another Esc closes the gallery. Missing page numbers and unavailable images are identified explicitly. Lists load 24 images at a time; choose **Load more images** to continue.
+
+Select images, then choose **Reference in chat** to place them in the composer, or **Use for next step** to open the operation picker with those exact images. Selection order is preserved. Browsing, filtering and selection do not run models; execution still requires submission. Replaced or deleted versions must be reviewed and removed from the selection before continuing. Legacy outputs without a canvas slot can be quoted individually.
+
+Reopening the same node remembers filters, selections, loaded count and scroll position for the current page session. On phones, the gallery fills the screen and keeps its actions at the bottom.
+
 ## Replace an image with an uploaded file
 
 1. Click a specific canvas image to show its image actions.

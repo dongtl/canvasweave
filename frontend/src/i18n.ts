@@ -2,13 +2,14 @@ import {enCore} from './locales/en-core.ts';
 import {enCanvas} from './locales/en-canvas.ts';
 import {enService} from './locales/en-service.ts';
 import {enModels} from './locales/en-models.ts';
+import {enGallery} from './locales/en-gallery.ts';
 import type {NodeDefinition} from './generated/contracts';
 
 export type Locale='zh-CN'|'en';
 export const LOCALE_KEY='canvasweave:locale';
 const listeners=new Set<()=>void>();
 let current:Locale='zh-CN';
-const english:Record<string,string>={...enCore,...enCanvas,...enService,...enModels};
+const english:Record<string,string>={...enCore,...enCanvas,...enService,...enModels,...enGallery};
 const reverseEnglish=new Map(Object.entries(english).map(([key,value])=>[value,key]));
 type StorageLike={getItem?(key:string):string|null;setItem(key:string,value:string):void};
 function browserStorage():StorageLike|undefined {try{return typeof window==='undefined'?undefined:window.localStorage;}catch{return undefined;}}

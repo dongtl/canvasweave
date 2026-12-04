@@ -12,10 +12,11 @@ import { nodeExecution } from "./node-execution";
 import { nodeValidationErrors } from "./node-validation";
 import { promptSources } from "./run-prompt";
 import type { SourcePorts } from "./node-bindings";
-export function Modal({ title, children, close, wide = false, className = "", }: {
+export function Modal({ title, children, close, onEscape, wide = false, className = "", }: {
     title: string;
     children: React.ReactNode;
     close(): void;
+    onEscape?():void;
     wide?: boolean;
     className?: string;
 }) {
@@ -24,7 +25,7 @@ export function Modal({ title, children, close, wide = false, className = "", }:
     useEffect(() => {
         ref.current?.showModal();
     }, []);
-    return (<dialog ref={ref} className={`modal ${wide ? "wide" : ""} ${className}`} aria-label={title} onCancel={event => { event.preventDefault(); close(); }}>
+    return (<dialog ref={ref} className={`modal ${wide ? "wide" : ""} ${className}`} aria-label={title} onCancel={event => { event.preventDefault(); (onEscape??close)(); }}>
       <header>
         <strong>{title}</strong>
         <LanguageSwitcher/>

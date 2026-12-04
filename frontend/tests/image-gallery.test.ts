@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type {Asset, CanvasImageView, WorkflowNode} from '../src/generated/contracts.ts';
 import {nodeGalleryImages, filterGalleryImages, gallerySelection, galleryImageKey, GALLERY_PREVIEW_COUNT} from '../src/image-gallery.ts';
 import {canvasNodeSize} from '../src/generated/canvas-layout.ts';
+import {operationBinding} from '../src/operation-recipes.ts';
 
 const asset=(id:string,extra:Partial<Asset>={}):Asset=>({id,taskId:'task',kind:'extracted',filename:`${id}.png`,mimeType:'image/png',url:`/files/${id}`,metadata:{},createdAt:'',version:1,...extra});
 const slot=(id:string,assetId:string,index:number,extra:Partial<CanvasImageView['current']>={}):CanvasImageView=>({id,nodeId:'extract',output:'images',index,label:id,current:{id:`v-${id}`,assetId,assetVersion:1,version:1,origin:'extracted',...extra},versions:[],candidateCount:0,pendingNodeIds:[]} as CanvasImageView);
@@ -36,4 +37,18 @@ test('layout estimates remain bounded with hundreds of uploads or generated imag
   const node=(type:string,count:number):WorkflowNode=>({id:'n',type,position:{x:0,y:0},data:{label:'n',config:{count},inputsValues:{files:{type:'constant',content:Array.from({length:count},(_,i)=>({assetId:String(i),mimeType:'image/png'}))}}}});
   assert.deepEqual(canvasNodeSize(node('input',500)),canvasNodeSize(node('input',4)));
   assert.deepEqual(canvasNodeSize(node('image.generate',100)),canvasNodeSize(node('image.generate',4)));
+});
+
+test('gallery selections carry the exact chosen output indices into an operation',()=>{
+  const images=nodeGalleryImages('extract',[asset('a'),asset('b')],[slot('first','a',1),slot('last','b',29)],[]);
+  const selected=gallerySelection(images,images.map(galleryImageKey)).items.map(item=>item.view!);
+  assert.deepEqual(operationBinding('generate',selected,()=>true),{type:'collection',content:[{type:'ref',content:['extract','images','1']},{type:'ref',content:['extract','images','29']}]});
+});
+test('a missing file and a changed file version invalidate selection even if the slot stays',()=>{
+  const original=nodeGalleryImages('extract',[asset('a')],[slot('one','a',0)],[]);
+  const missing=nodeGalleryImages('extract',[],[slot('one','a',0)],[]);
+  assert.equal(missing.length,1);assert.equal(missing[0].available,false);
+  assert.equal(gallerySelection(missing,original.map(galleryImageKey)).staleCount,1);
+  const revised=nodeGalleryImages('extract',[asset('a',{version:2})],[slot('one','a',0,{assetVersion:2})],[]);
+  assert.equal(gallerySelection(revised,original.map(galleryImageKey)).staleCount,1);
 });
