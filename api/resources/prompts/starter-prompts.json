@@ -1,0 +1,6 @@
+{
+  "Create from a description": "Create an image according to the current user request. Follow the user's specified subject, count, aspect ratio, and style; when unspecified, first propose an adjustable plan. Do not treat example subjects or developer aesthetic preferences as permanent requirements.",
+  "Edit the selected image": "Start from the image explicitly selected for this task. Change only the parts specified by the user and preserve the remaining structure and content. Explain which details may change through model redrawing, and provide the new version for comparison and selection.",
+  "Combine reference images": "Compose the scene from the currently selected reference images and the user's instructions. Identify each image's purpose and preserve input order. Use only images authorized for this task. State any missing required source first; do not automatically use every material read as image input.",
+  "Illustrate from a document": "First read the user-specified document content and relevant original images. Distinguish facts, background, and creative expression, then make illustrations for the current request. Do not invent facts absent from the original materials. Preserve verifiable material sources; tasks without source materials do not require source fields."
+}

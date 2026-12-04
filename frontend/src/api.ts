@@ -1,0 +1,250 @@
+import {t as tr,getLocale} from './i18n.ts';
+import type { Task, Asset, Run, Workflow, GraphOperation, NodeDefinition, NodeRun, ConversationEvent, } from "./generated/contracts";
+import { diagnostics, safePath, validRequestId } from "./diagnostics.ts";
+import type { AgentResourceChanges, AgentResources, AgentWorkspace } from "./agent-collaboration";
+import type { PromptResource, PromptResourceList } from "./prompt-resources";
+export interface Snapshot {
+    task: Task;
+    assets: Asset[];
+    runs: Run[];
+    nodeRuns: NodeRun[];
+    canvasImages: import("./generated/contracts").CanvasImageView[];
+}
+export class ApiError extends Error {
+    status: number;
+    code: string;
+    requestId?: string;
+    constructor(status: number, code: string, message: string, requestId?: string) {
+        super(message);
+        this.status = status;
+        this.code = code;
+        this.requestId = requestId;
+    }
+}
+function newRequestId(): string {
+    if (globalThis.crypto?.randomUUID)
+        return globalThis.crypto.randomUUID();
+    if (globalThis.crypto?.getRandomValues) {
+        const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const method = init.method ?? "GET";
+    const started = performance.now();
+    const headers = new Headers(init.headers);
+    if (!headers.has('Accept-Language')) headers.set('Accept-Language',getLocale());
+    if (init.body &&
+        !(init.body instanceof FormData) &&
+        !headers.has("Content-Type"))
+        headers.set("Content-Type", "application/json");
+    const suppliedId = headers.get("X-Request-ID");
+    const outgoingId = suppliedId && validRequestId(suppliedId) ? suppliedId : newRequestId();
+    headers.set("X-Request-ID", outgoingId);
+    let response: Response;
+    try {
+        response = await fetch(path, {
+            ...init,
+            headers,
+        });
+    }
+    catch (error) {
+        diagnostics.record({
+            event: "http.failed",
+            message: tr("\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25"),
+            requestId: outgoingId,
+            path: safePath(path),
+            method,
+            durationMs: Math.round(performance.now() - started),
+        });
+        throw error;
+    }
+    if (!response.ok) {
+        const body: unknown = await response.json().catch(() => ({}));
+        const error = body && typeof body === "object" && "error" in body
+            ? body.error
+            : undefined;
+        const fields = error && typeof error === "object"
+            ? (error as Record<string, unknown>)
+            : {};
+        const code = typeof fields.code === "string" &&
+            /^[A-Za-z0-9_-]{1,64}$/.test(fields.code)
+            ? fields.code
+            : "REQUEST_FAILED";
+        const message = typeof fields.message === "string" && fields.message.length > 0
+            ? fields.message
+            : tr("\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5");
+        const rawId = response.headers.get("X-Request-ID");
+        const requestId = rawId && validRequestId(rawId) ? rawId : outgoingId;
+        diagnostics.record({
+            event: "http.failed",
+            message: tr("\u63A5\u53E3\u8BF7\u6C42\u5931\u8D25: {value0}", { value0: code }),
+            requestId,
+            path: safePath(path),
+            method,
+            status: response.status,
+            durationMs: Math.round(performance.now() - started),
+        });
+        throw new ApiError(response.status, code, message, requestId);
+    }
+    return response.json() as Promise<T>;
+}
+export type CanvasIntent = {
+    kind: "select";
+    contentId: string;
+    expectedCurrentAssetId: string;
+    assetId: string;
+} | {
+    kind: "edit";
+    contentId: string;
+    baseAssetId: string;
+    prompt: string;
+    size?: string;
+} | {
+    kind: "update";
+    contentId: string;
+    scopeHash: string;
+    nodeIds: string[];
+} | {
+    kind: "retry";
+    runId: string;
+    nodeIds: string[];
+} | ({
+    kind: "operation";
+} & Omit<import("./generated/contracts").CanvasOperationRequest, "requestId" | "expectedRevision">);
+export type CanvasReceipt = {
+    task?: Task;
+    run?: Run;
+    nodeId?: string;
+};
+export type CanvasSubmit = (intent: CanvasIntent, revision: number, validate?: (snapshot: Snapshot) => void) => Promise<CanvasReceipt>;
+export const api = {
+    canvasPlan: (id: string, contentId: string) => request<{
+        plan: import("./generated/contracts").CanvasUpdatePlan;
+    }>(`/api/tasks/${encodeURIComponent(id)}/canvas-updates?${new URLSearchParams({ contentId })}`),
+    canvasCommand: (id: string, intent: CanvasIntent, requestId: string, expectedRevision: number) => {
+        const { kind, ...fields } = intent;
+        let path: string;
+        if (intent.kind === "select" || intent.kind === "edit")
+            path = `canvas-images/${encodeURIComponent(intent.contentId)}/${kind}`;
+        else if (intent.kind === "retry")
+            path = `canvas-updates/${encodeURIComponent(intent.runId)}/retry`;
+        else
+            path = kind === "update" ? "canvas-updates" : "canvas-operations";
+        const body = { ...fields, requestId, ...(kind === "retry" ? {} : { expectedRevision }) };
+        return request<CanvasReceipt>(`/api/tasks/${encodeURIComponent(id)}/${path}`, { method: "POST", headers: { "X-Request-ID": requestId }, body: JSON.stringify(body) });
+    },
+    activities: (id: string, query: {
+        status?: string;
+        query?: string;
+        cursor?: string;
+    } = {}) => {
+        const params = new URLSearchParams(Object.entries(query).filter((entry): entry is [
+            string,
+            string
+        ] => typeof entry[1] === "string"));
+        return request<import("./generated/contracts").ActivityList>(`/api/tasks/${encodeURIComponent(id)}/activities?${params}`);
+    },
+    activity: (id: string, activityId: string) => request<import("./generated/contracts").ActivityDetail>(`/api/tasks/${encodeURIComponent(id)}/activities/${encodeURIComponent(activityId)}`),
+    activityDiagnostics: (id: string, activityId: string, cursor?: string) => request<{
+        items: Array<{
+            id: string;
+            createdAt: string;
+            type: string;
+            message: string;
+            runId?: string;
+            submission?: string;
+            state?: string;
+        }>;
+        nextCursor?: string;
+    }>(`/api/tasks/${encodeURIComponent(id)}/activities/${encodeURIComponent(activityId)}/diagnostics${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
+    agentWorkspace: (id: string) => request<AgentWorkspace>(`/api/tasks/${encodeURIComponent(id)}/workspace`),
+    stopGoal: (id: string, expectedGoalId?: string) => request<{
+        goal: AgentWorkspace["goal"];
+    }>(`/api/tasks/${encodeURIComponent(id)}/goal/stop`, { method: "POST", ...(expectedGoalId ? { body: JSON.stringify({ expectedGoalId }) } : {}) }),
+    controlAgentTask: (id: string, agentTaskId: string, action: "steer" | "cancel", message?: string) => request<{
+        agentTask: AgentWorkspace["agentTasks"][number];
+    }>(`/api/tasks/${encodeURIComponent(id)}/agent-tasks/${encodeURIComponent(agentTaskId)}/control`, { method: "POST", body: JSON.stringify({ action, message }) }),
+    agentResources: () => request<AgentResources>("/api/agent-resources"),
+    saveAgentResources: (changes: AgentResourceChanges) => request<AgentResources>("/api/agent-resources", { method: "PUT", body: JSON.stringify(changes) }),
+    tasks: () => request<{
+        tasks: Task[];
+    }>("/api/tasks"),
+    deleteTask: (id: string) => request<{
+        deleted: true;
+        id: string;
+    }>(`/api/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    create: (body: {
+        title?: string;
+        requirement: string;
+        outputMode?: "series" | "grid";
+        count?: number;
+    }) => request<Task>("/api/tasks", { method: "POST", body: JSON.stringify(body) }),
+    snapshot: (id: string) => request<Snapshot>(`/api/tasks/${id}`),
+    conversationEvents: (id: string, afterSequence = 0) => request<{
+        events: ConversationEvent[];
+    }>(`/api/tasks/${encodeURIComponent(id)}/conversation-events?afterSequence=${afterSequence}&limit=500`),
+    cancelRun: (id: string) => request<{
+        run: Run;
+    }>(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+    nodeDefinitions: () => request<{
+        definitions: NodeDefinition[];
+    }>("/api/node-definitions"),
+    graph: (id: string, revision: number, operations: GraphOperation[]) => request<Task>(`/api/tasks/${id}/graph`, {
+        method: "PATCH",
+        body: JSON.stringify({ expectedRevision: revision, operations }),
+    }),
+    upload: (id: string, files: File[]) => {
+        const body = new FormData();
+        files.forEach((f) => body.append("files", f));
+        return request<{
+            assets: Asset[];
+            task: Task;
+        }>(`/api/tasks/${id}/uploads`, {
+            method: "POST",
+            body,
+        });
+    },
+    chat: (id: string, message: string, nodeIds: string[], options: Omit<import("./generated/contracts").ChatRequest, 'message' | 'nodeIds'> = {}) => request<{
+        run: Run;
+    }>(`/api/tasks/${id}/chat`, {
+        method: "POST",
+        body: JSON.stringify({ message, nodeIds, locale:getLocale(), ...options }),
+    }),
+    run: (id: string, operation: "generate" | "export", nodeId?: string) => request<Run>(`/api/tasks/${id}/runs`, {
+        method: "POST",
+        body: JSON.stringify({ operation, nodeId }),
+    }),
+    execute: (id: string, scope: "node" | "downstream" | "all" = "all", nodeId?: string) => request<Run>(`/api/tasks/${id}/runs`, {
+        method: "POST",
+        body: JSON.stringify({ operation: "execute", scope, nodeId }),
+    }),
+    skills: () => request<{
+        skills: {
+            id: string;
+            name: string;
+            description: string;
+            content: string;
+        }[];
+    }>("/api/resources/skills"),
+    prompts: (query = "", category = "") => {
+        const params = new URLSearchParams({ query, category });
+        return request<PromptResourceList>(`/api/resources/prompts?${params}`);
+    },
+    promptResource: (key: string) => request<PromptResource>(`/api/resources/prompts/${encodeURIComponent(key)}`),
+    workflows: () => request<{
+        workflows: {
+            id: string;
+            name: string;
+            graph: Workflow;
+        }[];
+    }>("/api/resources/workflows"),
+    saveWorkflow: (name: string, graph: Workflow) => request("/api/resources/workflows", {
+        method: "POST",
+        body: JSON.stringify({ name, graph }),
+    }),
+};
+export function fileUrl(asset: Pick<Asset, "id">) {
+    return `/api/assets/${encodeURIComponent(asset.id)}/file`;
+}

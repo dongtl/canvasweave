@@ -1,0 +1,289 @@
+"""Platform-owned durable delegation; Deep Agents remains the reasoning engine."""
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Callable
+from typing import Annotated, Literal
+
+import httpx
+from langchain.tools import ToolRuntime
+from langchain_core.tools import ToolException, tool
+from pydantic import BaseModel, ConfigDict, Field
+
+from .business import api_error_code
+
+
+class _AcceptanceFields(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+
+
+class _Check(_AcceptanceFields):
+    id: str
+    description: str
+
+
+class _StructuralCheck(_Check):
+    kind: Literal['structural']
+    rule: Literal['media_type', 'count', 'independent', 'reference_coverage', 'current_inputs']
+
+
+class _VisualCheck(_Check):
+    kind: Literal['visual']
+    scope: Literal['output', 'sources'] | None = None
+
+
+class _AcceptanceItem(_AcceptanceFields):
+    id: str
+    description: str
+    role: Literal['intermediate', 'final']
+    mediaType: str
+    expectedCount: int = Field(ge=1)
+    production: Literal['independent', 'batch']
+    inputItemIds: list[str] | None = None
+    checks: list[Annotated[_StructuralCheck | _VisualCheck, Field(discriminator='kind')]]
+
+
+class _AcceptanceBinding(_AcceptanceFields):
+    itemId: str
+    nodeId: str
+    output: str
+    indexes: list[Annotated[int, Field(ge=0)]] | None = None
+
+
+class _Acceptance(_AcceptanceFields):
+    schemaVersion: Literal[1]
+    revision: int = Field(ge=1)
+    sourceMessageIds: list[str]
+    items: list[_AcceptanceItem]
+    bindings: list[_AcceptanceBinding]
+
+
+class _GoalUpdateArgs(_AcceptanceFields):
+    status: Literal['active', 'waiting_run', 'waiting_user', 'deliverable', 'completed', 'stopped'] = 'active'
+    requirement: str = Field(default='', description='Exact original user text if supplied. Omit on updates.')
+    plan: list[dict] | None = None
+    constraints: list[str] | None = None
+    acceptance: _Acceptance | None = None
+    continued_from_goal_id: str = ''
+
+
+_DELIVERY_HINTS = {
+    'GOAL_REQUIREMENT_IMMUTABLE': '目标的用户原文不可改写。保留原文，通过来源消息和新版清单记录真实后续要求。',
+    'GOAL_NOT_FOUND': '目标不存在。用 list_agent_tasks 读取当前目标或核对历史目标 ID。',
+    'INVALID_ACCEPTANCE': '检查验收清单的结构、真实来源消息、条件类型及节点输出绑定。',
+    'ACCEPTANCE_REVISION_CONFLICT': '验收版本已变化。读取当前清单，再基于最新版本提交变更。',
+    'ACCEPTANCE_AUTHORITY_REQUIRED': '修改验收要求需要当前真实用户对话和来源消息。接续运行只能补未绑定项。',
+    'DELIVERY_NOT_READY': '交付尚未验收通过。调用 read_delivery_status 读取具体未完成项。',
+    'DELIVERY_USER_REVIEW_REQUIRED': '重新审阅只能由最新的真实用户对话发起。',
+    'DELIVERY_REQUIREMENTS_CHANGED': '用户要求已更新。读取当前报告，当前用户确认时才重新审阅。',
+    'DELIVERY_SESSION_STALE': '审阅范围已变化。调用 read_delivery_status 读取当前范围。',
+    'GOAL_AUTHORITY_REQUIRED': '专家不能直接完成主目标，请交给协调对话。',
+    'GOAL_STOPPED': '目标已停止、等待用户或被替换。读取当前目标状态。',
+}
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _call(action):
+    try:
+        return action()
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in {400, 404, 409, 422, 429}:
+            raise
+        code = api_error_code(exc)
+        if code in _DELIVERY_HINTS:
+            raise ToolException(f'{code} · {_DELIVERY_HINTS[code]}') from None
+        try:
+            error = exc.response.json().get('error', {})
+        except (ValueError, AttributeError):
+            error = {}
+        if error.get('code') in {'GOAL_NOT_READY', 'INVALID_PLAN', 'QUESTION_PENDING', 'QUESTION_CLOSED'}:
+            raise ToolException(str(error.get('message', '任务状态已变化')) + '。用 list_agent_tasks 读取目标、计划和待答问题后继续。') from None
+        # These are platform validation errors. Do not echo arbitrary provider bodies.
+        raise ToolException('任务状态或输入已变化，请读取最新任务后调整；本次操作没有被接受。') from None
+
+
+def build_team_tools(api, task_id: str, run_id: str, catalog,
+                     emit: Callable, ensure_running: Callable, *, request_review: Callable | None = None):
+    @tool
+    def list_agent_roles() -> str:
+        """List registered specialist roles. Choose by actual capabilities, not invented role names."""
+        ensure_running()
+        return _json([{'id': role['id'], 'name': role.get('name'), 'description': role.get('description'),
+                       'tools': role.get('tools', []), 'skills': role.get('skills', [])}
+                      for role in catalog.snapshot()['roles']])
+
+    @tool
+    def delegate_task(role: str, title: str, instructions: str, runtime: ToolRuntime,
+                      context: str = '', depends_on: list[str] | None = None,
+                      input_refs: list[str] | None = None) -> str:
+        """Queue a durable specialist task; give scope, evidence refs and acceptance criteria.
+
+        Returns immediately. Independent tasks may run concurrently. Use dependencies for
+        required earlier results. Completion wakes the coordinator automatically; do not poll.
+        Use a general role with specific instructions for a new temporary specialization.
+        """
+        ensure_running()
+        try:
+            if catalog.role(role) is None: raise ValueError('Unknown role')
+        except (ValueError, KeyError):
+            raise ToolException('该角色不存在，请先调用 list_agent_roles 选择可用角色。') from None
+        if not title.strip() or not instructions.strip() or not runtime.tool_call_id:
+            raise ToolException('委派需要标题、具体任务及工具调用标识。')
+        payload = {'requestId': str(uuid.uuid5(uuid.NAMESPACE_URL, f'{run_id}:delegate:{runtime.tool_call_id}')),
+                   'parentRunId': run_id, 'role': role, 'title': title, 'instructions': instructions,
+                   'context': context, 'dependsOn': depends_on or [], 'inputRefs': input_refs or []}
+        result = _call(lambda: api.delegate(task_id, payload))
+        emit({'type': 'status', 'text': '已安排专家：' + title[:100]})
+        return _json(result)
+
+    @tool
+    def list_agent_tasks() -> str:
+        """Read current team progress, results and persistent plan; do not loop while waiting."""
+        ensure_running()
+        workspace = _call(lambda: api.workspace(task_id))
+        return _json({'goal': workspace.get('goal'), 'agentTasks': workspace.get('agentTasks', [])})
+
+    @tool
+    def steer_agent_task(agent_task_id: str, message: str) -> str:
+        """Send a correction to a specialist using its stable task ID. Preserves prior results."""
+        ensure_running()
+        return _json(_call(lambda: api.control_agent_task(task_id, agent_task_id,
+            {'action': 'steer', 'message': message})))
+
+    @tool
+    def cancel_agent_task(agent_task_id: str) -> str:
+        """Stop a delegated task. Already submitted external work retains its true outcome."""
+        ensure_running()
+        return _json(_call(lambda: api.control_agent_task(task_id, agent_task_id, {'action': 'cancel'})))
+
+    @tool(args_schema=_GoalUpdateArgs)
+    def update_task_goal(status: str = 'active', requirement: str = '',
+                         plan: list[dict] | None = None, constraints: list[str] | None = None,
+                         acceptance: _Acceptance | None = None, continued_from_goal_id: str = '') -> str:
+        """Persist goal and plan. Status: active/waiting_run/waiting_user/deliverable/completed/stopped.
+
+        Preserve user requirements. Completed requires actual results and inspection.
+        A queued delegation or image run is waiting_run, never completed.
+        Plan steps use {id, title, nodeIds: [existing IDs], runIds: [], status: "planned",
+        required: true}. Bind steps to real canvas nodes after creation. Execution status
+        is derived by the server; changing text cannot complete a running step.
+        Save typed acceptance and actual node output bindings before paid image execution.
+        Separate independent items from a same-prompt batch. Preserve original requirement
+        verbatim or omit it. Use read_delivery_status for current or prior goals.
+        """
+        ensure_running()
+        if status not in {'active', 'waiting_run', 'waiting_user', 'deliverable', 'completed', 'stopped'}:
+            raise ToolException('目标状态无效。')
+        payload = {'parentRunId': run_id, 'status': status}
+        if requirement: payload['requirement'] = requirement
+        if plan is not None: payload['plan'] = plan
+        if constraints is not None: payload['constraints'] = constraints
+        if acceptance is not None: payload['acceptance'] = acceptance.model_dump(exclude_none=True)
+        if continued_from_goal_id: payload['continuedFromGoalId'] = continued_from_goal_id
+        return _json(_call(lambda: api.update_goal(task_id, payload)))
+
+    @tool
+    def read_delivery_status(goal_id: str = '') -> str:
+        """Read authoritative delivery status, generated outputs, checks and findings. To continue a past goal, pass its ID to read its archived acceptance and review history."""
+        ensure_running()
+        return _json(_call(lambda: api.delivery_report(task_id, goal_id or None)))
+
+    @tool
+    def request_delivery_review(mode: Literal['full', 'missing_only'] | None = None) -> str:
+        """Review existing images only when the current user explicitly asks. Omit mode or use full for rereview. Use missing_only only when the user explicitly requests remaining unchecked conditions and gives no new or unclear acceptance requirements. Read status for routine progress. Does not generate or repair images."""
+        ensure_running()
+        return _json(_call(request_review if mode is None else lambda: request_review(mode)))
+
+    @tool
+    def ask_user(question: str, runtime: ToolRuntime, options: list[str] | None = None,
+                 node_ids: list[str] | None = None) -> str:
+        """Persist one blocking question when a necessary decision cannot be inferred.
+
+        Returns a question ID and waits for the user's answer in this same goal.
+        Ask a concise question, optionally with choices. Do not ask again while one
+        is open, invent the answer or start additional work that depends on it.
+        Routine authorized creation and execution do not require this tool.
+        """
+        ensure_running()
+        if not question.strip() or not runtime.tool_call_id:
+            raise ToolException('请填写具体问题，并保留本次工具调用标识。')
+        return _json(_call(lambda: api.ask_question(task_id, {
+            'id': str(uuid.uuid5(uuid.NAMESPACE_URL, f'{run_id}:question:{runtime.tool_call_id}')),
+            'parentRunId': run_id, 'text': question, 'options': options or [], 'nodeIds': node_ids or []})))
+
+    tools = [list_agent_roles, delegate_task, list_agent_tasks, steer_agent_task,
+             cancel_agent_task, update_task_goal, ask_user]
+    if callable(getattr(api, 'delivery_report', None)):
+        tools.append(read_delivery_status)
+    if request_review is not None:
+        tools.append(request_delivery_review)
+    for item in tools:
+        item.handle_tool_error = True
+        item.handle_validation_error = '参数格式不正确，请按工具字段重新组织。'
+    return tools
+
+
+def observation_context(snapshot: dict, workspace: dict, run: dict) -> str:
+    """Fresh bounded facts injected on every coordinator/specialist turn, not remembered guesses."""
+    task = snapshot['task']
+    goal_id = run.get('goalId') or (workspace.get('goal') or {}).get('id')
+    goal_runs = {row['id'] for row in snapshot.get('runs', []) if row.get('goalId') == goal_id}
+    members = [row for row in workspace.get('agentTasks', []) if not goal_id or row.get('goalId', goal_id) == goal_id]
+    observations = {
+        'task': {key: task.get(key) for key in ('id', 'title', 'requirement', 'revision')},
+        'semanticRevision': workspace.get('semanticRevision'), 'layoutRevision': workspace.get('layoutRevision'),
+        'goal': workspace.get('goal'),
+        'userMessages': [{'id': row.get('id'), 'runId': row.get('runId'), 'text': str(row.get('text', ''))}
+                         for row in task.get('messages', [])
+                         if row.get('role') == 'user' and row.get('runId') in goal_runs],
+        'nodeIndex': [{'id': node['id'], 'type': node['type'], 'label': node.get('data', {}).get('label')}
+                      for node in task.get('graph', {}).get('nodes', [])[:80]],
+        'assetCount': len(snapshot.get('assets', [])),
+        'team': [{key: row.get(key) for key in ('id', 'role', 'title', 'status', 'summary', 'artifactRefs',
+                                              'proposal', 'unresolved', 'steering') if key in row}
+                 for row in members[-24:]],
+        'entries': [{key: row.get(key) for key in ('id', 'kind', 'title', 'content', 'refs', 'status')}
+                    for row in workspace.get('entries', [])[-20:]],
+        'runs': [{key: row.get(key) for key in ('id', 'operation', 'status', 'error', 'goalId', 'parentRunId') if key in row}
+                 for row in snapshot.get('runs', []) if row.get('goalId') == goal_id][-20:],
+        'events': [{key: row.get(key) for key in ('id', 'sequence', 'type', 'goalId', 'runId', 'agentTaskId', 'createdAt')}
+                   for row in workspace.get('events', [])[-12:]],
+        'trigger': {key: run.get(key) for key in ('id', 'operation', 'goalId', 'agentTaskId', 'resumeEventIds')},
+        'contextRefs': run.get('contextRefs', []),
+    }
+    # Index paging is explicit; selected records retain their complete contents.
+    observations['indexPaging'] = {'nodeCount': len(task.get('graph', {}).get('nodes', [])),
+        'teamCount': len(members), 'entryCount': len(workspace.get('entries', [])),
+        'readMoreWith': ['get_latest_task', 'list_agent_tasks', 'read_workspace_entries']}
+    return _json(observations)
+
+
+def result_references(snapshot: dict, run_id: str, goal_id: str | None = None) -> list[dict]:
+    """Collect real image outputs from this run and its descendants/goal, including child runs."""
+    from .output_selection import latest_effective_node_runs
+    related = {run_id}
+    for _ in range(len(snapshot.get('runs', [])) + 1):
+        added = {row['id'] for row in snapshot.get('runs', []) if row.get('parentRunId') in related
+                 or (goal_id and row.get('goalId') == goal_id)}
+        if added <= related: break
+        related.update(added)
+    assets = {asset['id']: asset for asset in snapshot.get('assets', [])}
+    refs = []
+    for record in latest_effective_node_runs(snapshot):
+        if record.get('runId') not in related or record.get('status') != 'succeeded': continue
+        pending = [record.get('outputs') or {}]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                asset = assets.get(item.get('assetId')) if isinstance(item.get('assetId'), str) else None
+                if (asset and asset.get('nodeId') and isinstance(item.get('version'), int)
+                        and asset.get('version') == item['version'] and asset.get('mimeType', '').startswith('image/')):
+                    ref = {'assetId': asset['id'], 'nodeId': asset['nodeId'], 'version': item['version']}
+                    if ref not in refs: refs.append(ref)
+                else: pending.extend(item.values())
+            elif isinstance(item, list): pending.extend(item)
+    return refs

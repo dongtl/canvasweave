@@ -1,0 +1,56 @@
+name: canvasweave
+x-service-logging: &service-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+services:
+  frontend:
+    build: ../../frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    restart: unless-stopped
+    logging: *service-logging
+  api:
+    build: ..
+    # 应用默认等待 30 秒，最终退出期限为 40 秒，容器多留 5 秒。
+    stop_grace_period: 45s
+    environment:
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      AGENT_URL: http://agent:8001
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-media-workflow-local}
+      SQLITE_PATH: /app/data/development.sqlite
+      STORAGE_PATH: /app/data/files
+      LOG_DIR: /app/data/logs
+    volumes:
+      - business-files:/app/data
+    restart: unless-stopped
+    logging: *service-logging
+  agent:
+    build: ../../agent
+    # 先启动 API；整组停止时先停止 Agent，使在途结果仍可回写 API。
+    depends_on:
+      api:
+        condition: service_healthy
+    stop_grace_period: 15m
+    environment:
+      BUSINESS_API_URL: http://api:8000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-media-workflow-local}
+      VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
+      ARK_API_KEY: ${ARK_API_KEY:-}
+      DEMO_TEXT_MODEL: ${DEMO_TEXT_MODEL:-}
+      IMAGE_MODEL: ${IMAGE_MODEL:-}
+      ARK_BASE_URL: ${ARK_BASE_URL:-}
+      AGENT_CHECKPOINT_PATH: /app/data/checkpoints.sqlite
+      LOG_DIR: /app/data/logs
+    volumes:
+      - agent-state:/app/data
+    restart: unless-stopped
+    logging: *service-logging
+volumes:
+  business-files:
+  agent-state:

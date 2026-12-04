@@ -1,0 +1,30 @@
+{
+  "name": "@media/api",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/server.js",
+  "scripts": {
+    "test": "node --import tsx --test test/*.test.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "dev": "node --import tsx src/server.ts",
+    "export:contract": "node scripts/export-contract.mjs",
+    "test:browser": "node test/integration/test-ux.mjs",
+    "test:ux": "node test/integration/test-ux.mjs",
+    "test:business": "node test/integration/test-local-business.mjs"
+  },
+  "dependencies": {
+    "@fastify/multipart": "9.4.0",
+    "fastify": "5.12.5",
+    "undici": "8.10.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.5",
+    "tsx": "4.23.13",
+    "typescript": "5.9.3"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  }
+}

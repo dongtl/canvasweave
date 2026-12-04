@@ -1,0 +1,10 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+const {version}=JSON.parse(await readFile(new URL('../package.json', import.meta.url),'utf8'));
+const types=await readFile(new URL('../src/contracts.ts', import.meta.url),'utf8');
+const directory=new URL('../dist/contracts/', import.meta.url);
+await mkdir(directory,{recursive:true});
+await writeFile(new URL('contracts.ts',directory),`// API contract v${version}; update from the API release artifact.\n${types}`);
+const geometry=await readFile(new URL('../src/canvas-layout.ts',import.meta.url),'utf8');
+await writeFile(new URL('canvas-layout.ts',directory),`// Shared canvas geometry v${version}; update from the API release artifact.\n${geometry}`);
+await writeFile(new URL('version.json',directory),JSON.stringify({version},null,2)+'\n');
+console.log(`Exported API contract ${version} to dist/contracts`);

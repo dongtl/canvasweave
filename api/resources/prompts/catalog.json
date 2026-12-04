@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "name": "CanvasWeave starter examples",
+    "file": "starter-prompts.json",
+    "sha256": "608111e5c67d9c7d4c45dda105ecb799f53c57759537284c62008e27b013b3e2",
+    "objectCount": 1,
+    "entryCount": 4
+  },
+  "categories": [
+    {
+      "name": "Text-led creation",
+      "count": 1
+    },
+    {
+      "name": "Image processing",
+      "count": 2
+    },
+    {
+      "name": "Material understanding",
+      "count": 1
+    }
+  ],
+  "items": [
+    {
+      "key": "starter-text-to-image",
+      "name": "Create from a description",
+      "category": "Text-led creation",
+      "tags": [
+        "Create",
+        "Text",
+        "Custom"
+      ],
+      "source": "CanvasWeave starter examples",
+      "sourceFile": "starter-prompts.json",
+      "sourceHash": "608111e5c67d9c7d4c45dda105ecb799f53c57759537284c62008e27b013b3e2",
+      "sourceOrder": 1,
+      "sourceObject": 1,
+      "sourceEntry": 1,
+      "group": "starter-text-to-image",
+      "contentHash": "5b738978d705d408e96499a94f6f74bd12037e288557eae5382fc4979f020d66",
+      "content": "Create an image according to the current user request. Follow the user's specified subject, count, aspect ratio, and style; when unspecified, first propose an adjustable plan. Do not treat example subjects or developer aesthetic preferences as permanent requirements."
+    },
+    {
+      "key": "starter-edit-image",
+      "name": "Edit the selected image",
+      "category": "Image processing",
+      "tags": [
+        "Edit",
+        "Preserve",
+        "Versions"
+      ],
+      "source": "CanvasWeave starter examples",
+      "sourceFile": "starter-prompts.json",
+      "sourceHash": "608111e5c67d9c7d4c45dda105ecb799f53c57759537284c62008e27b013b3e2",
+      "sourceOrder": 2,
+      "sourceObject": 1,
+      "sourceEntry": 2,
+      "group": "starter-edit-image",
+      "contentHash": "7cd69281e69a320c64c6587404f2d4c59402b72a93f40694a41f9aada7fe4196",
+      "content": "Start from the image explicitly selected for this task. Change only the parts specified by the user and preserve the remaining structure and content. Explain which details may change through model redrawing, and provide the new version for comparison and selection."
+    },
+    {
+      "key": "starter-combine-images",
+      "name": "Combine reference images",
+      "category": "Image processing",
+      "tags": [
+        "Combine",
+        "References",
+        "Order"
+      ],
+      "source": "CanvasWeave starter examples",
+      "sourceFile": "starter-prompts.json",
+      "sourceHash": "608111e5c67d9c7d4c45dda105ecb799f53c57759537284c62008e27b013b3e2",
+      "sourceOrder": 3,
+      "sourceObject": 1,
+      "sourceEntry": 3,
+      "group": "starter-combine-images",
+      "contentHash": "f7942f8bb93c3831e6c995e827fbc4a5ccc73bd77d54033b91d9141f2832bfa5",
+      "content": "Compose the scene from the currently selected reference images and the user's instructions. Identify each image's purpose and preserve input order. Use only images authorized for this task. State any missing required source first; do not automatically use every material read as image input."
+    },
+    {
+      "key": "starter-document-image",
+      "name": "Illustrate from a document",
+      "category": "Material understanding",
+      "tags": [
+        "Documents",
+        "Sources",
+        "Illustration"
+      ],
+      "source": "CanvasWeave starter examples",
+      "sourceFile": "starter-prompts.json",
+      "sourceHash": "608111e5c67d9c7d4c45dda105ecb799f53c57759537284c62008e27b013b3e2",
+      "sourceOrder": 4,
+      "sourceObject": 1,
+      "sourceEntry": 4,
+      "group": "starter-document-image",
+      "contentHash": "0e86bf8fe8cc338ee8d297acb9d48eca36989aabcfdb5c3f5aacaa9716c7f7f9",
+      "content": "First read the user-specified document content and relevant original images. Distinguish facts, background, and creative expression, then make illustrations for the current request. Do not invent facts absent from the original materials. Preserve verifiable material sources; tasks without source materials do not require source fields."
+    }
+  ]
+}

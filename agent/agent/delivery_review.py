@@ -1,0 +1,352 @@
+"""Image delivery requires trusted pixel observations and versioned review records."""
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from typing import Annotated
+from typing_extensions import NotRequired
+
+from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
+from langchain.agents.middleware.types import PrivateStateAttr
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
+
+from .tool_output_recovery import ModelOutputError
+from .output_selection import latest_effective_node_runs
+
+
+def _merge(left, right):
+    return {**(left or {}), **(right or {})}
+
+
+class DeliveryState(AgentState):
+    # LangGraph recognizes a reducer only in the final Annotated metadata slot.
+    delivery_observations: NotRequired[Annotated[dict, PrivateStateAttr, _merge]]
+
+
+def _hash(asset):
+    metadata = asset.get('metadata') or {}
+    return (metadata.get('storage') or {}).get('sha256') or metadata.get('imageSha256') or ''
+
+
+def _ref(asset, supplied=None):
+    supplied = supplied or {}
+    return {'assetId': asset['id'], 'version': supplied.get('version') if supplied.get('version') is not None else (asset.get('version') if asset.get('version') is not None else asset.get('createdAt')),
+            'sourceHash': supplied.get('sha256') or supplied.get('sourceHash') or _hash(asset)}
+
+
+def build_delivery_context(api, task_id, run):
+    """Select this run's outputs; only resume/explicit completion includes goal history."""
+    def context(force=False):
+        snapshot, workspace = api.snapshot(task_id), api.workspace(task_id)
+        assets = {a['id']: a for a in snapshot.get('assets', [])}
+        goal_id = run.get('goalId') or (workspace.get('goal') or {}).get('id')
+        related = {run['id']}
+        for _ in range(len(snapshot.get('runs', [])) + 1):
+            added = {r['id'] for r in snapshot.get('runs', []) if r.get('parentRunId') in related
+                     or ((run.get('operation') == 'resume' or force) and goal_id and r.get('goalId') == goal_id)}
+            if added <= related:
+                break
+            related.update(added)
+        records = {r['id']: r for r in snapshot.get('nodeRuns', [])}
+        related_assets = set()
+        def collect(value, ids):
+            if isinstance(value, dict):
+                if isinstance(value.get('assetId'), str):
+                    ids.add(value['assetId'])
+                for child in value.values(): collect(child, ids)
+            elif isinstance(value, list):
+                for child in value: collect(child, ids)
+        graph = (snapshot.get('task') or {}).get('graph') or {}
+        active_nodes = {node['id'] for node in graph.get('nodes', [])} if 'nodes' in graph else None
+        output_records = {}
+        for record in latest_effective_node_runs(snapshot):
+            ids = set()
+            collect(record.get('outputs'), ids)
+            for ident in ids: output_records[ident] = record
+            if record.get('runId') in related: related_assets.update(ids)
+        outputs = []
+        for asset in assets.values():
+            record = records.get(asset.get('nodeRunId')) or output_records.get(asset['id'], {})
+            if (asset.get('kind') not in {'generated', 'layout'} or not asset.get('mimeType', '').startswith('image/')
+                    or (active_nodes is not None and asset['id'] not in output_records)
+                    or not (asset['id'] in related_assets or record.get('runId') in related)):
+                continue
+            sources = []
+            declared = (asset.get('metadata') or {}).get('referenceAssets')
+            if isinstance(declared, list):
+                # Retain unavailable references: absence is not evidence that no source existed.
+                sources = [_ref(assets.get(s['assetId'], {'id': s['assetId']}), s)
+                           for s in declared if isinstance(s, dict) and s.get('assetId')]
+            else:
+                input_ids = set()
+                collect(record.get('inputs'), input_ids)
+                sources = [_ref(assets[ident]) for ident in input_ids if ident in assets
+                           and assets[ident].get('mimeType', '').startswith('image/')]
+            outputs.append({**_ref(asset), 'sources': sources})
+        pending = any(r.get('id') in related and r.get('operation') in {'execute', 'delegate'}
+                      and r.get('status') in {'queued', 'running'} for r in snapshot.get('runs', []))
+        return {'taskId': task_id, 'outputs': outputs, 'pending': pending, 'entries': workspace.get('entries', [])}
+    return context
+
+
+def _image_execution(snapshot, run):
+    if run.get('operation') == 'generate':
+        return True
+    if run.get('operation') != 'execute':
+        return False
+    if run.get('imageNodeIds') is not None:
+        return bool(run['imageNodeIds'])
+    return any(row.get('runId') == run['id']
+               and (row.get('nodeType', '').startswith('image.')
+                    or row.get('nodeType') in {'image_generation', 'generate_image'})
+               for row in snapshot.get('nodeRuns', []))
+
+
+def is_image_execution_resume(snapshot, workspace, run):
+    if run.get('operation') != 'resume':
+        return False
+    event_ids = set(run.get('resumeEventIds') or [])
+    trigger_ids = {event['runId'] for event in workspace.get('events', [])
+                   if event.get('id') in event_ids and event.get('runId')}
+    trigger_ids.add(run.get('parentRunId'))
+    return any(row['id'] in trigger_ids and _image_execution(snapshot, row) for row in snapshot.get('runs', []))
+
+
+def build_authoritative_delivery_context(api, task_id, run):
+    """Use the current API report only for this turn's delivery work."""
+    def context(force=False):
+        workspace = api.workspace(task_id)
+        goal = workspace.get('goal') or {}
+        if not goal or run.get('goalId') and goal['id'] != run['goalId']:
+            return None
+        projection = workspace.get('delivery')
+        session = (projection or {}).get('session') or {}
+        if not force and session.get('ownerRunId') != run['id']:
+            snapshot = api.snapshot(task_id)
+            scoped = is_image_execution_resume(snapshot, workspace, run)
+            if not scoped:
+                related = {run['id']}
+                runs = snapshot.get('runs', [])
+                for _ in runs:
+                    children = {row['id'] for row in runs if row.get('parentRunId') in related}
+                    if children <= related:
+                        break
+                    related.update(children)
+                scoped = any(row['id'] in related and _image_execution(snapshot, row) for row in runs)
+            if not scoped:
+                return None
+        report = api.delivery_report(task_id)
+        return report if report['goalId'] == goal['id'] else None
+    return context
+
+
+def delivery_report_text(report):
+    status = report['status']
+    headline = {
+        'needs_plan': '交付准备尚未完成，已有产物仅作草稿。',
+        'waiting_run': '任务仍在排队或执行中，完成后再检查产物。',
+        'reviewing': '已生成的产物正在审阅。',
+        'needs_adjustment': '验收未通过，已有产物仅作草稿。',
+        'not_checked': '验收尚未完成，已有产物仅作未验收草稿。',
+        'ready': '平台交付验收已通过。',
+    }[status]
+    findings = [issue['message'] for issue in report.get('issues', []) if issue.get('message')]
+    for review in (report.get('session') or {}).get('reviews', []):
+        for result in review['results']:
+            if (result['itemId'], result['checkId'], result['verdict']) == ('__goal__', 'requirement_coverage', 'not_checked'):
+                findings.extend(result['findings'])
+    for item in report.get('items', []):
+        for check in item.get('checks', []):
+            if check.get('verdict') in {'failed', 'not_checked'}:
+                findings.extend(f"{item['description']}：{entry}" for entry in check.get('findings', []))
+    return '\n'.join([headline, *dict.fromkeys(findings)])
+
+
+class AuthoritativeDeliveryMiddleware(AgentMiddleware):
+    _execution_tools = {'run_nodes', 'delegate_task', 'steer_agent_task', 'cancel_agent_task',
+                        'select_canvas_image', 'edit_canvas_image'}
+
+    def __init__(self, context, review_only=False):
+        self.context = context
+        self.review_only = review_only
+        self.delivery_scope = review_only
+
+    def wrap_tool_call(self, request, handler):
+        call = request.tool_call
+        name = call['name']
+        messages = request.state.get('messages', [])
+        last_model = next((message for message in reversed(messages) if isinstance(message, AIMessage)), None)
+        simultaneous_review = last_model and any(tool['name'] == 'request_delivery_review' for tool in last_model.tool_calls)
+        if name in self._execution_tools and (self.review_only or simultaneous_review):
+            return ToolMessage(content='本轮正在汇报或重新审阅已有产物。保留当前结果，等待明确要求后再执行或安排专家。',
+                               name=name, tool_call_id=call['id'], status='error')
+        if name == 'request_delivery_review':
+            self.review_only = True
+        completion = name == 'update_task_goal' and call.get('args', {}).get('status') in {'completed', 'deliverable'}
+        result = handler(request)
+        if name == 'request_delivery_review' and isinstance(result, ToolMessage) and result.status != 'error':
+            self.delivery_scope = True
+        if completion:
+            report = self.context(True)
+            rejected_delivery = isinstance(result, ToolMessage) and 'DELIVERY_NOT_READY' in str(result.content)
+            if report and (report['acceptanceRevision'] is not None or rejected_delivery or self.delivery_scope):
+                self.delivery_scope = True
+                self.review_only = self.review_only or report['status'] != 'ready'
+        return result
+
+    def after_model(self, state, runtime):
+        message = state['messages'][-1]
+        if not isinstance(message, AIMessage) or message.tool_calls or message.invalid_tool_calls:
+            return None
+        report = self.context(self.delivery_scope)
+        if report:
+            return {'messages': [message.model_copy(update={'content': delivery_report_text(report)})]}
+        return None
+
+
+def _identity(ref):
+    return (ref.get('assetId'), ref.get('version'), ref.get('sourceHash') or ref.get('sha256'))
+
+
+def _visual_evidence(message):
+    if not isinstance(message, ToolMessage) or message.status == 'error' or message.name not in {'view_workspace_image', 'compare_workspace_images'}:
+        return {}
+    content = message.content
+    if not isinstance(content, list): return {}
+    pixels = [b for b in content if isinstance(b, dict) and b.get('type') == 'image_url'
+              and isinstance(b.get('image_url'), dict) and str(b['image_url'].get('url', '')).startswith('data:image/')]
+    artifact = message.artifact
+    if not isinstance(artifact, dict): return {}
+    refs = artifact.get('images') if message.name == 'compare_workspace_images' else [artifact]
+    if not isinstance(refs, list) or len(pixels) < len(refs) or not refs: return {}
+    # Crops alone cannot prove the whole output was inspected.
+    refs = [{k: ref.get(k) for k in ('assetId', 'version', 'sourceHash')} for ref in refs
+            if isinstance(ref, dict) and ref.get('assetId') and ref.get('version') is not None
+            and ref.get('sourceHash') and not ref.get('crop') and not ref.get('documentImage')]
+    if not refs: return {}
+    row = {'toolName': message.name, 'toolCallId': message.tool_call_id, 'refs': refs}
+    key = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    return {key: row}
+
+
+def _review_for(output, entries):
+    required = {_identity(output), *(_identity(ref) for ref in output.get('sources', []))}
+    for entry in reversed(entries):
+        if entry.get('kind') != 'review' or entry.get('status') in {'disabled', 'inactive', 'deleted'}:
+            continue
+        refs = {_identity(ref) for ref in entry.get('refs', []) if isinstance(ref, dict)}
+        if not required <= refs: continue
+        try:
+            body = json.loads(entry.get('content', ''))
+        except (TypeError, ValueError): continue
+        if (isinstance(body, dict) and body.get('verdict') in {'passed', 'failed', 'not_checked'}
+                and isinstance(body.get('findings'), list) and body['findings']
+                and all(isinstance(item, str) and item.strip() for item in body['findings'])):
+            return body
+    return None
+
+
+class ImageDeliveryReviewMiddleware(AgentMiddleware):
+    state_schema = DeliveryState
+
+    def __init__(self, context, emit=None):
+        self.context, self.emit = context, emit
+        self.corrections = 0
+        self.review_only = False
+        self.delivery_scope = False
+
+    def before_agent(self, state, runtime):
+        # Upgrade old checkpoints using actual persisted tool outputs, not model claims.
+        evidence = {}
+        for message in state.get('messages', []): evidence.update(_visual_evidence(message))
+        return {'delivery_observations': evidence} if evidence else None
+
+    def _check(self, state, force=False):
+        context = self.context(force or self.delivery_scope)
+        if not context.get('outputs'): return context, [], []
+        observations = list(state.get('delivery_observations', {}).values())
+        for message in state.get('messages', []): observations.extend(_visual_evidence(message).values())
+        seen = {_identity(ref) for row in observations for ref in row['refs']}
+        missing, drafts = [], []
+        for output in context['outputs']:
+            ident = _identity(output)
+            review = _review_for(output, context.get('entries', []))
+            if review and review['verdict'] == 'not_checked':
+                drafts.append({'assetId': output['assetId'], **review})
+                continue
+            checks = []
+            if not ident[2] or ident[1] is None or ident not in seen:
+                checks.append('需实际查看输出全图')
+            for source in output.get('sources', []):
+                pair = {ident, _identity(source)}
+                if not any(row['toolName'] == 'compare_workspace_images'
+                           and pair <= {_identity(r) for r in row['refs']} for row in observations):
+                    checks.append('需对照源图 ' + source['assetId'])
+            if review is None: checks.append('需保存带版本和hash的审阅条目')
+            if checks:
+                missing.append({**output, 'missing': checks})
+            elif review['verdict'] == 'failed':
+                drafts.append({'assetId': output['assetId'], **review})
+        return context, missing, drafts
+
+    @staticmethod
+    def _instructions(missing):
+        details = [{**item, 'requiredReviewRefs': [
+            {key: ref.get(key) for key in ('assetId', 'version', 'sourceHash')}
+            for ref in [item, *item.get('sources', [])]]} for item in missing]
+        return ('平台交付检查未通过（检查要求，不是新增生成授权）：' + json.dumps(details, ensure_ascii=False)
+                + '\n只补齐观察与审阅，不要再次生成或收费返修。用compare_workspace_images对照输出与源图；无源图时view_workspace_image。'
+                '然后save_workspace_entry(kind="review",title="图片审阅",content=JSON文本,refs=对应图片及源图的assetId/version/sourceHash)。'
+                '逐图把requiredReviewRefs数组原样作为refs；输出和每张源图各占独立一行，不使用sourceAssetId/sourceVersion/sourceSourceHash合并字段。'
+                'content格式：{"verdict":"passed|failed|not_checked","findings":["具体结论或未检查原因"]}。'
+                '无法检查可明确保存not_checked并以草稿结束；有问题保存failed，不能宣称验收通过。')
+
+    def wrap_tool_call(self, request, handler):
+        call = request.tool_call
+        if call['name'] in {'run_nodes', 'select_canvas_image', 'edit_canvas_image'} and self.review_only:
+            return ToolMessage(content='当前仅补齐交付检查证据，不启动额外生成。发现问题请记录failed并以草稿报告。',
+                               name=call['name'], tool_call_id=call['id'], status='error')
+        if call['name'] == 'update_task_goal' and call.get('args', {}).get('status') in {'completed', 'deliverable'}:
+            context, missing, drafts = self._check(request.state, force=True)
+            # Explicit completion brings existing goal outputs into this turn.
+            # Keep that scope through the final answer; reset with the next invocation.
+            if context.get('outputs') or context.get('pending'):
+                self.delivery_scope = True
+            if context.get('pending'):
+                self.review_only = True
+                return ToolMessage(content='任务仍在排队或执行中，尚不能标记交付完成。保持 waiting_run，等待运行结束后核对已有产物；不要重复提交生成。',
+                                   name=call['name'], tool_call_id=call['id'], status='error')
+            if context.get('outputs') and (missing or drafts):
+                self.review_only = True
+                return ToolMessage(content='尚不能标记交付完成。' + self._instructions(missing or context['outputs']),
+                                   name=call['name'], tool_call_id=call['id'], status='error')
+        result = handler(request)
+        evidence = _visual_evidence(result)
+        if evidence:
+            return Command(update={'messages': [result], 'delivery_observations': evidence})
+        return result
+
+    @hook_config(can_jump_to=['model'])
+    def after_model(self, state, runtime):
+        message = state['messages'][-1]
+        if not isinstance(message, AIMessage) or message.tool_calls or message.invalid_tool_calls:
+            return None
+        context, missing, drafts = self._check(state)
+        if context.get('pending'):
+            text = '任务仍在排队或执行中；尚未完成，待运行结束后继续检查已有产物。'
+            return {'messages': [message.model_copy(update={'content': text})]}
+        if not context.get('outputs'): return None
+        if missing:
+            self.review_only = True
+            self.corrections += 1
+            if self.corrections >= 3:
+                raise ModelOutputError('交付检查仍缺少实际图片对照或持久审阅证据，本轮未完成；已有产物仅作未验收草稿，未额外生成。')
+            if self.emit: self.emit({'type': 'status', 'text': '交付检查缺少证据，正在补齐实际看图、源图对照和审阅记录。'})
+            return {'messages': [HumanMessage(content=self._instructions(missing), id='delivery-check-' + uuid.uuid4().hex)], 'jump_to': 'model'}
+        if drafts:
+            text = '本次仅提供草稿，未通过完整验收，不能直接视为可发布成品。\n' + '\n'.join(
+                item['assetId'] + '：' + ('未检查' if item['verdict'] == 'not_checked' else '未通过') + '；' + '；'.join(item['findings']) for item in drafts)
+            return {'messages': [message.model_copy(update={'content': text})]}
+        return None

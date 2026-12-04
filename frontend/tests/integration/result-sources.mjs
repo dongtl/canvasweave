@@ -1,0 +1,72 @@
+// Isolated browser fixtures: no live project, provider or business writes.
+import assert from 'node:assert/strict';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {resolve,join,dirname,basename} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {createServer} from 'vite';
+import react from '@vitejs/plugin-react';
+const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
+const out=resolve('../api/artifacts/source-visibility-20261204');await mkdir(out,{recursive:true});
+const cache=await mkdtemp(join(tmpdir(),'result-sources-vite-'));
+const vite=await createServer({configFile:false,cacheDir:cache,plugins:[react()],server:{host:'127.0.0.1',port:0}});await vite.listen();
+const checks=[],errors=[],writes=[],reads=[];let browser,page,releaseOld,oldGate,delayOld=false,failNew=false;
+const now='2026-12-04T03:00:00.000Z',id='source-fixture';
+const asset=(id,kind,filename,extra={})=>({id,taskId:'source-fixture',kind,filename,mimeType:'image/png',createdAt:now,metadata:{},...extra});
+const generated=(id,version,record,mode='reference_generation')=>asset(id,'generated',id+'.png',{version,nodeId:'gen',metadata:{generationMode:mode,executionEvidence:{nodeRunId:record,submission:'sent'}}});
+const assets=[asset('pdf','source','企业资料.pdf',{mimeType:'application/pdf'}),asset('notes','source','额外说明.docx',{mimeType:'application/docx'}),asset('ref-old','extracted','旧版参考.png',{sourceId:'pdf',page:4}),asset('ref-new','extracted','当前参考.png',{sourceId:'pdf',page:6}),asset('upload','source','自选图片.png'),generated('old',7,'record-old'),generated('new',8,'record-new'),{...generated('text',1,'record-text','text_to_image'),nodeId:'text-node'}];
+const runs=['old','new','text'].map(name=>({id:'run-'+name,taskId:id,operation:'execute',status:'succeeded',scope:'node',nodeId:name==='text'?'text-node':'gen',createdAt:now,updatedAt:now}));
+const nodeRuns=['old','new','text'].map(name=>({id:'record-'+name,taskId:id,runId:'run-'+name,nodeId:name==='text'?'text-node':'gen',nodeType:'image.generate',status:'succeeded',startedAt:now,inputs:{prompt:'已保存的'+name+'提示词',references:name==='text'?[]:[{assetId:'ref-'+name}]},outputs:{images:[{assetId:name}]}}));
+const version=(assetId,n)=>({id:assetId,assetId,version:n,origin:assetId==='upload'?'upload':'generated',createdAt:now});
+const slots=[{id:JSON.stringify(['gen','images',0]),nodeId:'gen',output:'images',index:0,label:'宣传图',current:version('new',2),versions:[version('old',1),version('new',2),version('upload',3)],candidateCount:0,pendingNodeIds:[]},{id:JSON.stringify(['text-node','images',0]),nodeId:'text-node',output:'images',index:0,label:'自由创作',current:version('text',1),versions:[version('text',1)],candidateCount:0,pendingNodeIds:[]}];
+const graph={schemaVersion:2,nodes:['gen','text-node'].map((nodeId,i)=>({id:nodeId,type:'image.generate',definitionVersion:1,position:{x:80+i*550,y:100},data:{label:i?'自由创作':'宣传图',inputsValues:{prompt:{type:'constant',content:'当前设置不能替代历史输入'}}}})),edges:[]};
+const task={id,title:'来源展示测试',requirement:'隔离测试',revision:1,graph,messages:[],createdAt:now,updatedAt:now};
+const snapshot={task,assets,runs,nodeRuns,canvasImages:slots};
+const unchanged=JSON.stringify(snapshot);
+const source=(assetId,role,outputAssetIds)=>{const a=assets.find(a=>a.id===assetId);return {assetId,filename:a.filename,mimeType:a.mimeType,url:'/api/assets/'+assetId+'/file',page:a.page,version:a.version??now,role,outputAssetIds,evidence:role==='image_input'?'原执行已记录图片提交。':'已有读取记录。'};};
+const detail=name=>({id:'legacy:run-'+name,outputs:[{id:name,assetId:name}],sources:name==='text'?[]:[source('ref-'+name,'image_input',[name]),source('notes','read',[])],runs:[runs.find(r=>r.id==='run-'+name)]});
+try{
+  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN});
+  page=await browser.newPage({locale:'zh-CN',viewport:{width:1440,height:1000}});page.setDefaultTimeout(10000);page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/api/**',async route=>{
+    const req=route.request(),path=decodeURIComponent(new URL(req.url()).pathname);
+    if(path==='/api/diagnostics/frontend')return route.fulfill({json:{accepted:true}});
+    if(req.method()!=='GET'){writes.push({path,method:req.method()});return route.fulfill({status:405,json:{error:{code:'READ_ONLY',message:'测试只读'}}});}
+    if(path.startsWith('/api/assets/'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="180" height="110"><rect width="180" height="110" fill="#8db3d4"/></svg>'});
+    if(path.endsWith('/events'))return route.fulfill({contentType:'text/event-stream',body:': test\n\n'});
+    if(path==='/api/tasks')return route.fulfill({json:{tasks:[task]}});
+    if(path==='/api/tasks/'+id)return route.fulfill({json:snapshot});
+    if(path.endsWith('/workspace'))return route.fulfill({json:{goal:null,agentTasks:[],entries:[],events:[],semanticRevision:0,layoutRevision:0}});
+    if(path.endsWith('/conversation-events'))return route.fulfill({json:{events:[]}});
+    if(path==='/api/node-definitions')return route.fulfill({json:{definitions:[]}});
+    if(path.endsWith('/activities'))return route.fulfill({json:{activities:[]}});
+    const match=path.match(/\/activities\/legacy:run-(old|new|text)$/);
+    if(match){const name=match[1];reads.push(name);if(name==='old'&&delayOld)await oldGate;if(name==='new'&&failNew)return route.fulfill({status:503,json:{error:{code:'TEMPORARY',message:'来源暂时不可读'}}});return route.fulfill({json:detail(name)});}
+    return route.fulfill({status:404,json:{}});
+  });
+  const dialog=page.getByRole('dialog'),toolbar=page.getByLabel('图片操作',{exact:true});
+  const button=(name)=>dialog.getByRole('button',{name,exact:true});
+  const pick=async index=>{const p=page.locator('.image-slot').nth(index);await p.click({position:{x:10,y:10}});};
+  const openSources=async()=>{await toolbar.getByRole('button',{name:'查看来源',exact:true}).click();await page.getByRole('dialog',{name:'图片来源',exact:true}).waitFor();};
+  const done=name=>{checks.push(name);console.log('PASS '+name);};
+  await page.goto(vite.resolvedUrls.local[0]+'?task='+id,{timeout:30000});await page.getByTestId('flowgram-canvas').waitFor({timeout:30000});
+  await page.getByRole('button',{name:'查看全图',exact:true}).click();
+  await page.waitForFunction(()=>{const signature=JSON.stringify([...document.querySelectorAll('.image-slot')].map(el=>{const r=el.getBoundingClientRect();return [r.x.toFixed(1),r.y.toFixed(1),r.width.toFixed(1),r.height.toFixed(1)]}));window.__sourceStable=window.__sourceSignature===signature?(window.__sourceStable??0)+1:0;window.__sourceSignature=signature;return document.querySelectorAll('.image-slot').length===2&&window.__sourceStable>=4;},{},{polling:100,timeout:30000});
+  await pick(0);await openSources();
+  await dialog.getByText('当前参考.png',{exact:true}).waitFor();await dialog.getByText('企业资料.pdf · 第 6 页',{exact:true}).waitFor();
+  assert.equal(await dialog.getByText('旧版参考.png',{exact:true}).count(),0);
+  await dialog.getByText('本次任务另外读取的资料',{exact:false}).click();await dialog.getByText('额外说明.docx',{exact:true}).waitFor();
+  await page.screenshot({path:join(out,'sources-desktop.png')});done('current output shows actual reference, original document/page and separately read material');
+  await dialog.getByRole('button',{name:'预览参考图：当前参考.png',exact:true}).click();await dialog.getByRole('img',{name:'参考图预览：当前参考.png',exact:true}).waitFor();await button('返回来源列表').click();
+  await dialog.getByText('本次提示词',{exact:true}).click();await dialog.getByText('已保存的new提示词',{exact:true}).waitFor();assert.equal(await dialog.getByText('当前设置不能替代历史输入',{exact:true}).count(),0);done('reference preview and saved execution prompt do not borrow current settings');
+  await button('返回画布').click();await toolbar.getByRole('button',{name:/查看版本/}).click();await dialog.locator('.version-row').filter({hasText:'V1'}).click();await button('查看此版本来源').click();
+  await dialog.getByText('企业资料.pdf · 第 4 页',{exact:true}).waitFor();assert.equal(await dialog.getByText('当前参考.png',{exact:true}).count(),0);assert.equal(slots[0].current.assetId,'new');done('historical output uses its own original request and keeps current version');
+  await button('返回画布').click();await pick(1);await openSources();await dialog.getByText('本次为文生图，没有参考图片输入。',{exact:true}).waitFor();done('no-reference creation remains valid and does not require source fields');
+  await button('返回画布').click();await pick(0);await toolbar.getByRole('button',{name:/查看版本/}).click();await dialog.locator('.version-row').filter({hasText:'V3'}).click();const beforeUpload=reads.length;await button('查看此版本来源').click();await dialog.getByText('这是一张直接上传的原始图片。',{exact:true}).waitFor();assert.equal(reads.length,beforeUpload);done('uploaded replacement reports its own origin without inventing a generating activity');
+  await button('返回画布').click();failNew=true;await openSources();await dialog.getByText('来源暂时不可读',{exact:true}).waitFor();failNew=false;await button('重新读取').click();await dialog.getByText('当前参考.png',{exact:true}).waitFor();done('failed evidence reads remain explicit and retryable');
+  await button('返回画布').click();await toolbar.getByRole('button',{name:/查看版本/}).click();await dialog.locator('.version-row').filter({hasText:'V1'}).click();delayOld=true;oldGate=new Promise(resolve=>releaseOld=()=>{delayOld=false;resolve();});await button('查看此版本来源').click();await dialog.getByText('正在读取这张图片的来源…',{exact:true}).waitFor();await button('返回画布').click();await openSources();await dialog.getByText('当前参考.png',{exact:true}).waitFor();const late=page.waitForResponse(r=>decodeURIComponent(r.url()).endsWith('/activities/legacy:run-old'));releaseOld();await late;assert.equal(await dialog.getByText('旧版参考.png',{exact:true}).count(),0);done('late response after close cannot replace a newly opened result');
+  await button('返回画布').click();await page.setViewportSize({width:390,height:844});await page.locator('.layout-tabs').getByRole('button',{name:'画布',exact:true}).click();await openSources();await dialog.getByText('当前参考.png',{exact:true}).waitFor();await page.screenshot({path:join(out,'sources-390.png')});assert(await dialog.evaluate(el=>el.getBoundingClientRect().width<=innerWidth&&el.scrollWidth<=el.clientWidth+2));await button('返回画布').click();done('390px source panel fits and closes with original canvas intact');
+  assert.deepEqual(writes,[]);assert.equal(JSON.stringify(snapshot),unchanged);assert.deepEqual(errors,[]);done('all source inspection stays read-only with zero model calls');
+  await writeFile(join(out,'browser-result.json'),JSON.stringify({checks,errors,writes,reads,modelCalls:0},null,2));
+}catch(error){if(page){await page.screenshot({path:join(out,'browser-failure.png')}).catch(()=>{});await writeFile(join(out,'browser-failure-body.txt'),await page.locator('body').innerText().catch(()=>''));}throw error;
+}finally{releaseOld?.();await browser?.close();await vite.close();assert.equal(dirname(cache),resolve(tmpdir()));assert(basename(cache).startsWith('result-sources-vite-'));await rm(cache,{recursive:true,force:true,maxRetries:5});}

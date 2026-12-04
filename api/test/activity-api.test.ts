@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createApp} from '../src/app.js';
+import {executionEvidenceScope} from '../src/activity.js';
+
+test('公开任务列表按目标聚合且读取不改变任务或创建运行',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'activity-api-'));
+  const app=await createApp({databasePath:join(dir,'db'),storagePath:join(dir,'files'),internalToken:'local',workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(dir,{recursive:true,force:true});});
+  const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'通用项目'}})).json();
+  const base=`/api/tasks/${task.id}`;
+  for(const message of ['做一组配图','补充本次要求'])assert.equal((await app.inject({method:'POST',url:base+'/chat',payload:{message}})).statusCode,200);
+  const before=(await app.inject({url:base})).json();
+  const list=await app.inject({url:base+'/activities'});assert.equal(list.statusCode,200,list.body);
+  assert.equal(list.json().activities.length,1);
+  const activity=list.json().activities[0];assert.equal(activity.status,'queued');
+  const detail=await app.inject({url:base+'/activities/'+encodeURIComponent(activity.id)});assert.equal(detail.statusCode,200,detail.body);
+  assert.equal(detail.json().requirements.length,2);
+  assert.equal((await app.inject({url:base+'/activities/'+encodeURIComponent(activity.id)+'/diagnostics'})).statusCode,200);
+  const after=(await app.inject({url:base})).json();assert.equal(after.task.revision,before.task.revision);assert.equal(after.runs.length,before.runs.length);
+  assert.equal((await app.inject({url:base+'/activities?limit=0'})).statusCode,400);
+  assert.equal((await app.inject({url:base+'/activities?cursor=garbage'})).statusCode,400);
+  const other=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'其他项目'}})).json();
+  assert.equal((await app.inject({url:`/api/tasks/${other.id}/activities/${encodeURIComponent(activity.id)}`})).statusCode,404);
+});
+
+test('解决关联必须匹配实际提交，原因持久化时即脱敏，重复回调不重复计数',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'activity-events-'));
+  const app=await createApp({databasePath:join(dir,'db'),storagePath:join(dir,'files'),internalToken:'local',workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(dir,{recursive:true,force:true});});
+  const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'本次任务'}})).json();
+  const owner=(await app.inject({method:'POST',url:`/api/tasks/${task.id}/chat`,payload:{message:'按要求继续'}})).json().run;
+  assert(await app.store.claimRun(owner.id));
+  const scope=executionEvidenceScope({scope:'all'});const auth={'x-internal-token':'local'};
+  const emit=(payload:object)=>app.inject({method:'POST',url:`/internal/tasks/${task.id}/runs/${owner.id}/events`,headers:auth,payload});
+  const failed={id:'error',type:'tool.failed',toolName:'run_nodes',toolCallId:'rejected',problem:{code:'REVISION_CONFLICT',message:'api_key=secret C:\\private\\file.txt data:image/png;base64,AAAA',submission:'not_sent',scope}};
+  assert.equal((await emit(failed)).statusCode,200);assert.equal((await emit(failed)).statusCode,200);
+  assert.equal((await emit({...failed,id:'error-replayed'})).statusCode,200);
+  const child=await app.store.createInternalRun({id:'child',taskId:task.id,operation:'execute',status:'queued',scope:'all',parentRunId:owner.id,inputRevision:1,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()},'child-request',(await app.store.getTask(task.id))!.revision);
+  const complete={id:'ok',type:'tool.completed',toolName:'run_nodes',toolCallId:'accepted',relatedRunId:child.id,resolvesToolCallIds:['rejected'],resolutionScope:scope};
+  assert.equal((await emit({...complete,resolutionScope:'f'.repeat(64)})).statusCode,400);
+  assert.equal((await emit(complete)).statusCode,200);
+  const activity=(await app.store.listActivities(task.id)).activities[0];assert.equal(activity.resolvedIssueCount,1);assert.equal(activity.pendingIssueCount,0);
+  const diagnostics=JSON.stringify(await app.store.activityDiagnostics(task.id,activity.id));
+  assert.equal(diagnostics.includes('secret'),false);assert.equal(diagnostics.includes('AAAA'),false);assert.equal(diagnostics.includes('private'),false);
+  assert.equal((await app.store.listConversationEvents(task.id)).length,3);
+});

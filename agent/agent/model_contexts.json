@@ -1,0 +1,11 @@
+{
+  "doubao-seed-2-0-pro-260215": {
+    "context_window_tokens": 256000,
+    "max_input_tokens": 224000,
+    "max_output_tokens": 128000,
+    "verified_at": "2026-09-18",
+    "source": "https://docs.volcengine.com/docs/ark/model-list?lang=zh",
+    "numeric_reference": "https://developer.volcengine.com/articles/7616633140483719219",
+    "note": "型号表分别列出上下文256k、输入224k、最大回答128k；数字按官方按量接入示例256000的口径展开。最大回答是能力，不是每次调用的输出设置。"
+  }
+}

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="490" viewBox="0 0 1440 490" role="img" aria-labelledby="title desc">
+<title id="title">CanvasWeave services and data boundaries</title><desc id="desc">The browser saves projects and files through the API. The Agent orchestrates tools and optional model calls. Databases, files and checkpoints stay local.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#6c82cb"/></marker></defs>
+<rect x="1" y="1" width="1438" height="488" rx="20" fill="#fbfcff" stroke="#e2e7f1"/>
+<g font-family='Inter, Segoe UI, Noto Sans SC, Microsoft YaHei, sans-serif'><text x="38" y="51" font-size="23" font-weight="600" fill="#20314d">Local workspaces. Model calls when needed.</text><rect x="30" y="83" width="1050" height="374" rx="16" fill="#f0f4fc"/>
+<text x="53" y="114" font-size="15" font-weight="600" fill="#637593">Your computer / self-hosted environment</text>
+<g fill="#fff" stroke="#d8e1f2"><rect x="54" y="154" width="242" height="136" rx="14"/><rect x="411" y="154" width="242" height="136" rx="14"/><rect x="771" y="154" width="283" height="136" rx="14"/></g>
+<g fill="#283d61" font-size="23" font-weight="600"><text x="78" y="191">Frontend</text><text x="435" y="191">API</text><text x="795" y="191">Agent</text></g>
+<g font-size="16" fill="#657895"><text x="78" y="224">React · FlowGram</text><text x="78" y="254">Chat, canvas and versions</text><text x="435" y="224">Fastify · Node.js</text><text x="435" y="254">Projects, assets and runs</text><text x="795" y="224">FastAPI · Deep Agents</text><text x="795" y="254">Analysis and orchestration</text></g>
+<g stroke="#6c82cb" stroke-width="2" fill="none" marker-end="url(#arrow)"><path d="M300 220H402"/><path d="M657 220H762"/><path d="M535 294V345"/><path d="M912 294V345"/><path d="M1057 220H1144"/></g>
+<g font-size="13" fill="#667c9f"><text x="316" y="204">HTTP / SSE</text><text x="691" y="204">Internal HTTP</text></g>
+<g fill="#e2eaff"><rect x="410" y="347" width="243" height="84" rx="12"/><rect x="771" y="347" width="283" height="84" rx="12"/></g>
+<g fill="#355077" font-size="16"><text x="432" y="380">SQLite + local files</text><text x="432" y="407">Projects / canvas / results</text><text x="794" y="380">SQLite + local resources</text><text x="794" y="407">Checkpoints / rules / Skills</text></g>
+<rect x="1149" y="155" width="237" height="136" rx="14" fill="#fff6e8" stroke="#efd8b4"/><text x="1173" y="192" font-size="22" font-weight="600" fill="#7f5d2f">Model provider</text><text x="1173" y="226" font-size="16" fill="#947548">Volcengine Ark adapter</text><text x="1173" y="254" font-size="16" fill="#947548">Text / image requests</text><text x="1149" y="343" font-size="14" fill="#8b7554">所选内容可能发送给Model provider。</text><text x="1149" y="370" font-size="14" fill="#8b7554">Local storage ≠ offline inference.</text></g></svg>

@@ -1,0 +1,163 @@
+import type {Asset, AssetRef, CanvasChatRef, CanvasImageView, ChatRequest, Goal, GoalStep, NodeRun, Run, Task, Workflow} from './contracts.js';
+import {ApiError, nonempty, object} from './domain.js';
+import {nodeResultIsStale} from './workflow-staleness.js';
+import {normalizeLocale} from './locale.js';
+
+export function chatRequest(input: Record<string, unknown>): ChatRequest {
+  const locale=normalizeLocale(input.locale);
+  if (!nonempty(input.message)) throw new ApiError(400, 'INVALID_MESSAGE', '请填写消息');
+  for (const key of ['requestId', 'replyTo', 'continuedFromGoalId', 'expectedGoalId']) if (input[key] !== undefined && !nonempty(input[key], 128))
+    throw new ApiError(400, 'INVALID_MESSAGE', '消息或问题编号无效');
+  if (input.nodeIds !== undefined && (!Array.isArray(input.nodeIds) || input.nodeIds.length > 100 || !input.nodeIds.every(id => nonempty(id,128))))
+    throw new ApiError(400, 'INVALID_MESSAGE', '引用节点无效');
+  if (input.contextRefs !== undefined && (!Array.isArray(input.contextRefs) || input.contextRefs.length > 100 ||
+    !input.contextRefs.every(ref => object(ref) && nonempty(ref.assetId,128) &&
+      (ref.version === undefined || (Number.isSafeInteger(ref.version) && Number(ref.version) > 0)))))
+    throw new ApiError(400, 'INVALID_MESSAGE', '引用素材版本无效');
+  const rawContext=input.canvasContext;
+  if(rawContext!==undefined && (!Array.isArray(rawContext) || rawContext.length>100 ||
+      !rawContext.every(ref=>object(ref) && nonempty(ref.contentId) && nonempty(ref.assetId,128) &&
+        (ref.version===undefined || (Number.isSafeInteger(ref.version) && Number(ref.version)>0)))))
+    throw new ApiError(400,'INVALID_CANVAS_CONTEXT','引用的画布图片位置无效');
+  const canvasContext=(rawContext as CanvasChatRef[]|undefined)?.map(ref=>({
+    contentId:ref.contentId,assetId:ref.assetId,...(ref.version!==undefined?{version:ref.version}:{})
+  }));
+  let reviewRequest:ChatRequest['reviewRequest'];
+  if(input.reviewRequest!==undefined) {
+    const raw=input.reviewRequest;
+    if(!object(raw)||!nonempty(raw.goalId,128)||!nonempty(raw.scopeHash,128)||!['full','missing_only'].includes(String(raw.mode)))throw new ApiError(400,'INVALID_MESSAGE','已有成果检查范围无效');
+    reviewRequest={goalId:raw.goalId as string,scopeHash:raw.scopeHash as string,mode:raw.mode as 'full'|'missing_only'};
+  }
+  return {message: input.message, ...(locale?{locale}:{}), ...(input.requestId ? {requestId:input.requestId as string} : {}),
+    ...(canvasContext?.length ? {canvasContext} : {}),
+    nodeIds: [...new Set((input.nodeIds ?? []) as string[])],
+    contextRefs: ((input.contextRefs ?? []) as AssetRef[]).map(ref => ({assetId:ref.assetId,...(ref.version !== undefined ? {version:ref.version} : {})})),
+    ...(input.replyTo ? {replyTo:input.replyTo as string} : {}),...(input.continuedFromGoalId?{continuedFromGoalId:input.continuedFromGoalId as string}:{}),...(input.expectedGoalId?{expectedGoalId:input.expectedGoalId as string}:{}),...(reviewRequest?{reviewRequest}:{})};
+}
+
+export function resolveChatRefs(refs: AssetRef[], assets: Asset[]): AssetRef[] {
+  const ids = new Set<string>();
+  return refs.map(ref => {
+    const asset = assets.find(asset => asset.id === ref.assetId);
+    if (!asset) throw new ApiError(400, 'ASSET_NOT_FOUND', '引用素材不属于当前项目');
+    if (ids.has(ref.assetId)) throw new ApiError(400, 'INVALID_REFERENCE', '同一素材被重复引用');
+    ids.add(ref.assetId);
+    if (ref.version !== undefined && ref.version !== asset.version)
+      throw new ApiError(409, 'ASSET_VERSION_CONFLICT', '引用的图片版本已变化，请重新选择');
+    return {assetId:asset.id,...(asset.version !== undefined ? {version:asset.version} : {}),mimeType:asset.mimeType};
+  });
+}
+
+export function resolveCanvasChatRefs(refs:CanvasChatRef[], images:CanvasImageView[], nodes:string[], files:AssetRef[]):CanvasChatRef[] {
+  const used=new Set<string>();
+  return refs.map(ref=>{
+    const view=images.find(image=>image.id===ref.contentId);
+    const file=files.find(file=>file.assetId===ref.assetId);
+    if(!view || used.has(view.id) || !nodes.includes(view.nodeId) || !file ||
+       !view.versions.some(version=>version.assetId===ref.assetId && version.assetVersion===ref.version) ||
+       file.version!==ref.version)
+      throw new ApiError(400,'INVALID_CANVAS_CONTEXT','所选位置、节点或素材版本不匹配，请重新选择图片');
+    used.add(view.id);
+    return {contentId:view.id,...file};
+  });
+}
+
+export function normalizeGoalPlan(plan: unknown[], graph?: Workflow, runs?: Run[], goalId?: string): GoalStep[] {
+  const ids = new Set<string>();
+  return plan.map((value,index) => {
+    const raw = typeof value === 'string' ? {title:value} : value;
+    if (!object(raw) || !nonempty(raw.title,500)) throw new ApiError(400,'INVALID_PLAN','计划步骤需要标题');
+    const id = raw.id ?? `step-${index+1}`;
+    if (!nonempty(id,128) || ids.has(id)) throw new ApiError(400,'INVALID_PLAN','计划步骤编号重复或无效');
+    ids.add(id);
+    const nodeIds = raw.nodeIds ?? [], runIds = raw.runIds ?? [];
+    if (![nodeIds,runIds].every(list=>Array.isArray(list) && list.every(item=>nonempty(item,128))) ||
+      (raw.required !== undefined && typeof raw.required !== 'boolean'))
+      throw new ApiError(400,'INVALID_PLAN','计划中的节点、运行或必需标记无效');
+    if (graph && (nodeIds as string[]).some(id=>!graph.nodes.some(node=>node.id===id)))
+      throw new ApiError(400,'INVALID_PLAN','计划引用了不存在的画布节点');
+    if (runs && (runIds as string[]).some(id=>!runs.some(run=>run.id===id && run.goalId===goalId)))
+      throw new ApiError(400,'INVALID_PLAN','计划引用了其他目标或不存在的运行');
+    const status = raw.status === 'completed' ? 'succeeded' : raw.status === 'in_progress' ? 'running' : raw.status;
+    return {id,title:raw.title,nodeIds:[...new Set(nodeIds as string[])],runIds:[...new Set(runIds as string[])],
+      status: ['running','succeeded','failed','unknown','interrupted','needs_adjustment'].includes(String(status)) ? status as GoalStep['status'] : 'planned',
+      required:raw.required !== false};
+  });
+}
+
+export function executionNodeIds(run: Run, graph: Workflow): string[] {
+  if(run.targetNodeIds)return run.targetNodeIds;
+  if (!run.nodeId || run.scope === 'all') return graph.nodes.map(node => node.id);
+  if (run.scope === 'node') return [run.nodeId];
+  const included = new Set<string>();
+  const visit = (id: string) => {
+    if (included.has(id)) return;
+    included.add(id);
+    for (const edge of graph.edges) if (edge.sourceNodeID === id) visit(edge.targetNodeID);
+  };
+  visit(run.nodeId);
+  return [...included];
+}
+
+export function projectGoal(goal: Goal, task: Task, runs: Run[], captured: Map<string, Workflow>,records:NodeRun[]=[]): Goal {
+  // Legacy plans remain readable; all newly submitted plans use the normalized form.
+  let steps: GoalStep[];
+  try { steps = normalizeGoalPlan(goal.plan); } catch { return goal; }
+  steps=steps.map(step=>{
+    if(step.runIds.length||!step.nodeIds.length)return step;
+    const proved=step.nodeIds.map(nodeId=>{
+      const latest=records.filter(n=>n.nodeId===nodeId&&runs.some(r=>r.id===n.runId&&r.goalId===goal.id)).sort((a,b)=>a.startedAt.localeCompare(b.startedAt)).at(-1);
+      const run=latest&&runs.find(r=>r.id===latest.runId);const graph=run&&captured.get(run.id);
+      return latest?.status==='succeeded'&&run?.status==='succeeded'&&graph&&!nodeResultIsStale(graph,task.graph,nodeId)?run.id:undefined;
+    });
+    return proved.every((id):id is string=>!!id)?{...step,runIds:[...new Set(proved)]}:step;
+  });
+  return {...goal,plan:steps.map(step => {
+    if (!step.runIds.length) return step;
+    const records = runs.filter(run=>step.runIds.includes(run.id)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+    const latest = records.at(-1);
+    if (!latest) return {...step,status:'needs_adjustment',reason:'执行记录不可用'};
+    const pending = records.find(run=>run.status==='queued'||run.status==='running');
+    const unknown = records.find(run=>run.status==='unknown');
+    if (unknown) return {...step,status:'unknown',reason:'已有执行结果尚未确认'};
+    if (pending) return {...step,status:'running',reason:pending.status==='queued'?'等待执行':'正在执行'};
+    const snapshot = captured.get(latest.id);
+    const targets=snapshot?executionNodeIds(latest,snapshot):latest.nodeId?[latest.nodeId]:[];
+    if (latest.status==='succeeded' && snapshot && [...new Set([...step.nodeIds,...targets])].some(id=>nodeResultIsStale(snapshot,task.graph,id)))
+      return {...step,status:'needs_adjustment',reason:'节点或上游输入已修改，旧结果仍保留'};
+    return {...step,status:latest.status,reason:latest.error};
+  })};
+}
+
+/** A model's early completed update is not the outcome of its final reply. */
+export function successfulFinalReply(goal:Goal,runs:Run[]):boolean {
+  return runs.filter(r=>r.goalId===goal.id&&['chat','resume'].includes(r.operation)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).at(-1)?.status==='succeeded';
+}
+
+export function linkExecution(goal: Goal, run: Run, task: Task, requestedStep?: string) {
+  const steps = normalizeGoalPlan(goal.plan);
+  const nodeIds = executionNodeIds(run,task.graph);
+  let step = requestedStep ? steps.find(step=>step.id===requestedStep)
+    : steps.find(step=>nodeIds.length && nodeIds.every(id=>step.nodeIds.includes(id)));
+  if (requestedStep && !step) throw new ApiError(400,'PLAN_STEP_NOT_FOUND','计划步骤不存在，请读取当前目标');
+  if (!step) {
+    step = {id:`execution-${run.nodeId ?? 'workflow'}`,title:run.nodeId ? task.graph.nodes.find(node=>node.id===run.nodeId)!.data.label : '运行工作流',
+      nodeIds,runIds:[],status:'planned',required:true};
+    if (steps.some(old=>old.id===step!.id)) step.id += '-' + run.id;
+    steps.push(step);
+  }
+  step.nodeIds = [...new Set([...step.nodeIds,...nodeIds])];
+  step.runIds = [...new Set([...step.runIds,run.id])];
+  run.planStepId = step.id;
+  goal.plan = steps;
+  goal.status = 'waiting_run';
+}
+
+export function assertGoalComplete(goal: Goal, runs: Run[], agentTasks: Array<{goalId:string;status:string}>) {
+  const pending = runs.some(run=>run.goalId===goal.id && ['execute','delegate'].includes(run.operation) && ['queued','running','unknown'].includes(run.status));
+  const blockedSteps = (goal.plan as GoalStep[]).some(step=>step.required!==false &&
+    (step.nodeIds?.length || step.runIds?.length) && step.status!=='succeeded');
+  if (pending || blockedSteps || agentTasks.some(task=>task.goalId===goal.id && ['queued','running','waiting_dependencies','failed','needs_adjustment'].includes(task.status)) ||
+    goal.questions?.some(question=>question.status==='open'))
+    throw new ApiError(409,'GOAL_NOT_READY','目标仍有待处理的执行、变更或问题，请读取当前状态后继续');
+}
