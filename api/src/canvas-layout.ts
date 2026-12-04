@@ -31,11 +31,11 @@ export function canvasNodeSize(node: WorkflowNode): CanvasSize {
     const count = inputImageCount(node);
     // Two image tiles share each row. Reserve room for the thumbnail,
     // version label, gaps and the surrounding card controls.
-    if (count) return {width, height: Math.max(440, 160 + Math.ceil(count / 2) * 144)};
+    if (count) return {width, height: Math.max(440, 160 + Math.ceil(Math.min(count, 4) / 2) * 144)};
   }
   const value = node.data.config?.count;
   const count = typeof value === 'number' || typeof value === 'string' ? Number(value) : 1;
-  const imageRows = Math.ceil((Number.isFinite(count) ? Math.min(Math.max(count, 1), 100) : 1) / 2);
+  const imageRows = Math.ceil((Number.isFinite(count) ? Math.min(Math.max(count, 1), 4) : 1) / 2);
   return {
     width,
     height: node.type.startsWith('image.') || node.type === 'source' ? 440 + 134 * (imageRows - 1) : height,

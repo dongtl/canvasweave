@@ -1,5 +1,6 @@
 import { t as tr, getLocale, localizedRecord } from './i18n';
 import { useLocale } from './i18n-react';
+import {nodeGalleryImages, GALLERY_PREVIEW_COUNT} from './image-gallery';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
   EditorRenderer,
@@ -88,6 +89,7 @@ interface Props {
   onEdit(node: WorkflowNode): void;
   onCite(node: WorkflowNode, target?:{assetId:string;contentId?:string}): void;
   onView(asset: Asset, contentId?:string): void;
+  onBrowseImages?(node:WorkflowNode, initialAssetId?:string):void;
   images: CanvasImageView[];
   imageIds: string[];
   pickImage(id:string,multiple:boolean):void;
@@ -240,10 +242,9 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
   const execution = nodeExecution(node.id, business.graph, business.nodeRuns, business.runs);
   const lastRun = execution.record;
   const outputIds = outputAssetIds(lastRun?.outputs);
-  const outputImages = business.assets.filter(
-    (item) => outputIds.includes(item.id) && item.mimeType.startsWith("image/")
-  );
-  const slots = business.images.filter(image => image.nodeId === node.id);
+  const gallery = nodeGalleryImages(node.id,business.assets,business.images,outputIds);
+  const outputImages = gallery.map(item=>item.asset);
+  const slots = gallery.flatMap(item=>item.view?[item.view]:[]);
   const target=displayedImageTarget(focusedAsset && value.data.canvasTarget
     ? business.images.filter(image=>image.id===value.data.canvasTarget)
     : slots,focusedAsset?.id);
@@ -288,12 +289,12 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
         </header>
         {slots.length && !focusedAsset ? (
           <div className="node-content-images">
-            {slots.map(slot => {
+            {slots.slice(0,GALLERY_PREVIEW_COUNT).map(slot => {
               const current = business.assets.find(a=>a.id===slot.current.assetId);
               return <div className="image-tile" key={slot.id}><button className="image-slot" data-content-id={slot.id} aria-pressed={business.imageIds.includes(slot.id)}
                 aria-label={tr("选择图片：{name} · 第 {index} 张 · V{version}",{name:slot.label,index:slot.index+1,version:slot.current.version})}
                 onMouseDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();business.pickImage(slot.id,e.shiftKey||e.metaKey||e.ctrlKey);}}>
-                <img src={fileUrl({id:slot.current.assetId})} alt={current?.filename??slot.label}/>
+                <img src={fileUrl({id:slot.current.assetId})} alt={current?.filename??slot.label} loading="lazy"/>
                 <span><strong>V{slot.current.version}</strong>  {tr("当前使用 ·")} {tr(originLabels[slot.current.origin])}{slot.candidateCount>0?tr(" · {count} 个候选",{count:slot.candidateCount}):""}</span>
               </button>{current&&<button className="enlarge-slot" aria-label={tr("放大查看{name}",{name:current.filename})} title={tr("放大查看当前文件")}
                 onMouseDown={e=>e.stopPropagation()} onClick={stop(()=>business.onView(current,slot.id))}><Maximize2 size={13}/></button>}</div>;
@@ -301,9 +302,9 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
           </div>
         ) : outputImages.length && !focusedAsset ? (
           <div className="node-output-images">
-            {outputImages.map((image) => (
+            {outputImages.slice(0,GALLERY_PREVIEW_COUNT).map((image,index) => (
               <button
-                key={image.id}
+                key={`${image.id}:${index}`}
                 onClick={stop(() => business.onView(image))}
                 aria-label={tr("放大查看{name}",{name:image.filename})}
               >
@@ -340,6 +341,10 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
             </span>
           </div>
         )}
+        {gallery.length>1&&business.onBrowseImages&&<div className="node-gallery-summary">
+          <span>{tr("共 {count} 张图片",{count:gallery.length})}{gallery.length>GALLERY_PREVIEW_COUNT?tr(" · 预览前 {count} 张",{count:GALLERY_PREVIEW_COUNT}):""}</span>
+          <button onMouseDown={e=>e.stopPropagation()} onClick={stop(()=>business.onBrowseImages?.(value,focusedAsset?.id))}>{tr("查看全部图片")}</button>
+        </div>}
         {displayed&&<button className="node-edit-image" onClick={stop(()=>business.onView(displayed,target?.contentId))}><Settings2 size={14}/>{tr("修改图片")}</button>}
         {!displayed && !slots.length && outputImages.length === 1 && <button className="node-edit-image" onClick={stop(() => business.onView(outputImages[0]))}>
           <Settings2 size={14} />{tr("修改图片")} </button>}

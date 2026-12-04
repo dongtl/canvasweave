@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type {Asset, CanvasImageView, WorkflowNode} from '../src/generated/contracts.ts';
+import {nodeGalleryImages, filterGalleryImages, gallerySelection, galleryImageKey, GALLERY_PREVIEW_COUNT} from '../src/image-gallery.ts';
+import {canvasNodeSize} from '../src/generated/canvas-layout.ts';
+
+const asset=(id:string,extra:Partial<Asset>={}):Asset=>({id,taskId:'task',kind:'extracted',filename:`${id}.png`,mimeType:'image/png',url:`/files/${id}`,metadata:{},createdAt:'',version:1,...extra});
+const slot=(id:string,assetId:string,index:number,extra:Partial<CanvasImageView['current']>={}):CanvasImageView=>({id,nodeId:'extract',output:'images',index,label:id,current:{id:`v-${id}`,assetId,assetVersion:1,version:1,origin:'extracted',...extra},versions:[],candidateCount:0,pendingNodeIds:[]} as CanvasImageView);
+
+test('gallery preserves slot index order and duplicate assets in distinct slots',()=>{
+  const items=nodeGalleryImages('extract',[asset('a'),asset('b')],[slot('last','a',8),slot('first','b',0),slot('again','a',1)],['a','b']);
+  assert.deepEqual(items.map(i=>i.view?.id),['first','again','last']);
+  assert.equal(new Set(items.map(galleryImageKey)).size,3);
+  assert.equal(GALLERY_PREVIEW_COUNT,4);
+});
+test('legacy outputs preserve output order rather than asset storage order',()=>{
+  const items=nodeGalleryImages('extract',[asset('a'),asset('b'),asset('doc',{mimeType:'application/pdf'})],[],['b','doc','a']);
+  assert.deepEqual(items.map(i=>i.asset.id),['b','a']);
+});
+test('source and page filters use real document metadata and preserve order',()=>{
+  const source=asset('doc',{filename:'Brand.PDF',kind:'source',mimeType:'application/pdf'});
+  const items=nodeGalleryImages('extract',[source,asset('a',{sourceId:'doc',page:3}),asset('b',{sourceId:'doc'}),asset('c')],[slot('a','a',0),slot('b','b',1),slot('c','c',2)],[]);
+  assert.equal(items[0].source?.filename,'Brand.PDF');
+  assert.equal(items[1].asset.page,undefined);
+  assert.deepEqual(filterGalleryImages(items,{source:'doc',page:'unknown',query:'',selectedOnly:false},[]).map(i=>i.asset.id),['b']);
+  assert.deepEqual(filterGalleryImages(items,{source:'',page:'',query:'brand',selectedOnly:true},[galleryImageKey(items[0])]).map(i=>i.asset.id),['a']);
+});
+test('selection never silently transfers to a replaced version or a deleted slot',()=>{
+  const old=nodeGalleryImages('extract',[asset('a')],[slot('a','a',0),slot('gone','a',1)],[]);
+  const now=nodeGalleryImages('extract',[asset('b')],[slot('a','b',0,{version:2})],[]);
+  assert.deepEqual(gallerySelection(now,old.map(galleryImageKey)),{items:[],staleCount:2});
+  const same=gallerySelection(old,[galleryImageKey(old[1]),galleryImageKey(old[0])]);
+  assert.deepEqual(same.items.map(i=>i.view?.id),['gone','a']);
+});
+test('layout estimates remain bounded with hundreds of uploads or generated images',()=>{
+  const node=(type:string,count:number):WorkflowNode=>({id:'n',type,position:{x:0,y:0},data:{label:'n',config:{count},inputsValues:{files:{type:'constant',content:Array.from({length:count},(_,i)=>({assetId:String(i),mimeType:'image/png'}))}}}});
+  assert.deepEqual(canvasNodeSize(node('input',500)),canvasNodeSize(node('input',4)));
+  assert.deepEqual(canvasNodeSize(node('image.generate',100)),canvasNodeSize(node('image.generate',4)));
+});
