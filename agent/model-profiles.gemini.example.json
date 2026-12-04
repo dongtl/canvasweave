@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "connections": [
+    {
+      "id": "gemini",
+      "mode": "direct",
+      "provider": "gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "credentialEnv": "GEMINI_API_KEY"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "chat",
+      "label": "My chat and vision model",
+      "connectionId": "gemini",
+      "model": "YOUR_ENABLED_CHAT_MODEL_ID",
+      "apiFlavor": "gemini_generate_content",
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "maxInputImages": 4
+      }
+    },
+    {
+      "id": "image",
+      "label": "My image model",
+      "connectionId": "gemini",
+      "model": "YOUR_ENABLED_IMAGE_MODEL_ID",
+      "apiFlavor": "gemini_interactions",
+      "capabilities": {
+        "generate": true,
+        "edit": true,
+        "references": true,
+        "mask": false,
+        "maxReferenceImages": 4,
+        "supportedSizes": [
+          "1K"
+        ]
+      }
+    }
+  ],
+  "defaults": {
+    "main": "chat",
+    "vision": "follow_main",
+    "imageGenerate": "image",
+    "imageEdit": "follow_image_generate"
+  }
+}

@@ -40,15 +40,19 @@ services:
     environment:
       BUSINESS_API_URL: http://api:8000
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:-media-workflow-local}
-      VOLCENGINE_API_KEY: ${VOLCENGINE_API_KEY:-}
-      ARK_API_KEY: ${ARK_API_KEY:-}
-      DEMO_TEXT_MODEL: ${DEMO_TEXT_MODEL:-}
-      IMAGE_MODEL: ${IMAGE_MODEL:-}
-      ARK_BASE_URL: ${ARK_BASE_URL:-}
+      # Read only the model allowlist and manifest-referenced credentials.
+      MODELS_ENV_FILE: /app/models.env
       AGENT_CHECKPOINT_PATH: /app/data/checkpoints.sqlite
       LOG_DIR: /app/data/logs
     volumes:
       - agent-state:/app/data
+      - type: bind
+        source: ../../agent/.env
+        target: /app/models.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - ../../agent/config:/app/config:ro
     restart: unless-stopped
     logging: *service-logging
 volumes:

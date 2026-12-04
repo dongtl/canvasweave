@@ -1,0 +1,23 @@
+{
+  "$schema": "https://www.getbifrost.ai/schema",
+  "version": 2,
+  "source_of_truth": "config.json",
+  "encryption_key": "env.BIFROST_ENCRYPTION_KEY",
+  "auth_config": {"admin_username": "admin", "admin_password": "env.BIFROST_ADMIN_PASSWORD", "is_enabled": true},
+  "client": {"enforce_auth_on_inference": true, "allow_direct_keys": false, "disable_content_logging": true},
+  "config_store": {"enabled": true, "type": "sqlite", "config": {"path": "/app/data/config.db"}},
+  "logs_store": {"enabled": true, "type": "sqlite", "config": {"path": "/app/data/logs.db"}},
+  "providers": {
+    "openai": {
+      "keys": [{"name": "single-upstream", "value": "env.OPENAI_API_KEY", "models": ["YOUR_ENABLED_CHAT_MODEL_ID", "YOUR_ENABLED_IMAGE_MODEL_ID"], "weight": 1}],
+      "network_config": {"max_retries": 0, "default_request_timeout_in_seconds": 180},
+      "store_raw_request_response": false
+    }
+  },
+  "governance": {
+    "virtual_keys": [{"id": "canvasweave", "name": "CanvasWeave only", "value": "env.CANVASWEAVE_GATEWAY_KEY", "is_active": true, "allow_all_providers": false,
+      "provider_configs": [{"provider": "openai", "allowed_models": ["YOUR_ENABLED_CHAT_MODEL_ID", "YOUR_ENABLED_IMAGE_MODEL_ID"], "key_ids": ["*"]}]}],
+    "routing_rules": []
+  },
+  "plugins": []
+}

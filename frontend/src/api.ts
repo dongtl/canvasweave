@@ -105,6 +105,7 @@ export type CanvasIntent = {
     kind: "update";
     contentId: string;
     scopeHash: string;
+    modelSelectionToken?: string;
     nodeIds: string[];
 } | {
     kind: "retry";
@@ -120,6 +121,9 @@ export type CanvasReceipt = {
 };
 export type CanvasSubmit = (intent: CanvasIntent, revision: number, validate?: (snapshot: Snapshot) => void) => Promise<CanvasReceipt>;
 export const api = {
+    modelSettings: () => request<import('./generated/contracts').ModelSettings>('/api/model-settings'),
+    saveModelSettings: (expectedVersion:number,bindings:import('./generated/contracts').ModelBindings,catalogRevision:string) => request<import('./generated/contracts').ModelSettings>('/api/model-settings',{method:'PATCH',body:JSON.stringify({expectedVersion,bindings,catalogRevision})}),
+    checkModel: (body:import('./generated/contracts').ModelCheckRequest) => request<import('./generated/contracts').ModelCheck>('/api/model-checks',{method:'POST',body:JSON.stringify(body)}),
     canvasPlan: (id: string, contentId: string) => request<{
         plan: import("./generated/contracts").CanvasUpdatePlan;
     }>(`/api/tasks/${encodeURIComponent(id)}/canvas-updates?${new URLSearchParams({ contentId })}`),

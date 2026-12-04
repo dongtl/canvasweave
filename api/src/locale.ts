@@ -35,6 +35,19 @@ export function englishErrors(header:string|string[]|undefined):boolean {
 }
 
 const messages:Record<string,string>={
+  MODEL_SETTINGS_CONFLICT:'Model choices changed elsewhere. Your draft is preserved. Reload, compare the latest choices and confirm before saving.',
+  MODEL_CATALOG_CHANGED:'The model catalog changed. Reload and confirm the selection again.',
+  CANVAS_MODEL_CHANGED:'Model choices changed after this preview. Refresh the update scope before confirming.',
+  MODEL_SELECTION_INVALID:'Choose registered model profiles and a valid settings version.',
+  MODEL_SERVICE_UNAVAILABLE:'The model configuration service is unavailable. Check the Agent and configuration. No new model task was submitted.',
+  MODEL_UNAVAILABLE:'Credentials or a model profile are unavailable for this purpose. Check server configuration.',
+  MODEL_CAPABILITY_UNAVAILABLE:'This model profile does not declare the required capability. Choose a compatible profile.',
+  MODEL_GATEWAY_UNVERIFIED:'Image requests require a gateway route configured for one submission without retries or fallbacks.',
+  MODEL_SNAPSHOT_REQUIRED:'The original run has no model snapshot. Start an explicit new task to use current model choices.',
+  MODEL_CONNECTION_CHANGED:'The captured model connection changed. Restore it or explicitly start a new task.',
+  MODEL_CHECK_INVALID:'Select a registered profile, capability and explicit call budget for this check.',
+  MODEL_CHECK_NOT_FOUND:'This model check is unavailable. Refresh the check history.',
+  MODEL_ORIGIN_FORBIDDEN:'Change model settings from this application’s own page.',
   INVALID_LOCALE:'Choose English (en) or Simplified Chinese (zh-CN) as the interaction language.',
   INVALID_MESSAGE:'Enter a message and check its referenced items before sending.',
   IDEMPOTENCY_CONFLICT:'This request ID was already used for different content or a different language. Check the existing run before sending a new request.',

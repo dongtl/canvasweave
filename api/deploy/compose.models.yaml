@@ -1,0 +1,24 @@
+# Optional overlay. The default stack remains three services.
+# docker compose --env-file agent/.env -f api/deploy/compose.yaml -f api/deploy/compose.models.yaml --profile models up --build -d
+services:
+  model-gateway:
+    image: maximhq/bifrost:v2.8.0
+    profiles: [models]
+    ports:
+      - "127.0.0.1:8088:8080"
+    env_file:
+      - ./bifrost.env.local
+    volumes:
+      - model-gateway-data:/app/data
+      - type: bind
+        source: ./bifrost.local.json
+        target: /app/data/config.json
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+volumes:
+  model-gateway-data:

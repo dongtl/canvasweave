@@ -109,6 +109,9 @@ Compose's `--env-file` supplies values for interpolation in the Compose definiti
 
 ## Model configuration
 
+For multiple providers, use [the model guide](models.en.md). Set `MODEL_PROFILES_FILE=config/model-profiles.json` and only the key variables referenced by that file. The original Ark setup below remains supported.
+
+
 Fill in your own `agent/.env`:
 
 ```dotenv
@@ -128,7 +131,7 @@ ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
 
 Seeing a model in an account catalogue does not mean API access is enabled. Text and image models are separate settings. For a closed endpoint, missing model, or permission error, verify the account and identifier before submitting more generation requests. Placeholder values in the example are not usable model identifiers.
 
-The current adapter targets **Volcengine Ark / Doubao**. Another provider requires implemented and verified adapter support; a similar SDK or changed base URL does not establish compatible image capabilities. Reference counts, image sizes, vision support, region access, availability, and charges depend on the model and account. Do not infer an unknown endpoint's capabilities from its identifier.
+Native adapters cover **Volcengine Ark, OpenAI and Gemini**, with explicit API forms and capabilities. See [model setup](models.en.md) for one-key templates, four-purpose selection and the optional Bifrost gateway. A changed base URL alone does not establish compatible image capabilities. Reference counts, image sizes, vision support, region access, availability, and charges depend on the model and account. Do not infer an unknown endpoint's capabilities from its identifier.
 
 ## Addresses and storage
 

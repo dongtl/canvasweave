@@ -77,6 +77,8 @@ CanvasWeave 将对话、图片、处理步骤和历史版本放在同一个项�
 安装 Docker 与 Compose 插件后，在仓库根目录运行：
 
 ```sh
+# 首次启动先创建配置；已有文件不覆盖。PowerShell 对应命令见下文。
+cp -n agent/.env.example agent/.env
 docker compose -f api/deploy/compose.yaml up --build -d
 ```
 
@@ -195,3 +197,7 @@ API 的 `npm run test:business` 使用独立数据库、临时文件和本机模
 本项目按 [CanvasWeave 非商业源码许可 1.0](LICENSE) 提供。个人非商业自用、学习和交流可免费进行；商业经营中的内部使用、对外服务、产品集成、商业内容生产等须先取得书面授权。申请方式见[商业授权说明](COMMERCIAL_LICENSE.md)。
 
 非商业限制意味着本项目不属于 [OSI 定义](https://opensource.org/osd)中的开源许可项目。第三方组件继续适用各自许可证，不受本项目许可额外限制，见[第三方声明](THIRD_PARTY_NOTICES.md)。感谢 FlowGram、Deep Agents、LangGraph、React、Fastify、FastAPI 及相关项目。
+
+## 模型选择与调用溯源
+
+支持原有火山引擎、OpenAI 直连、Gemini 直连、混合厂商和可选外部网关。打开“模型设置”，分别选择对话规划、看图审阅、生图和修改；密钥保留在后端。免费检查不调用模型，真实测试先明确确认。任务入队时捕获模型选择，后续修改默认不会切换已有任务。图片来源可查看请求/响应型号、参考图字节指纹和实际提示词。[模型配置指南](docs/models.md) 提供单密钥示例与可选 Bifrost 部署，默认仍为三个应用服务。

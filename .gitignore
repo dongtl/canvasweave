@@ -64,6 +64,8 @@ __[pP][yY][cC][aA][cC][hH][eE]__/
 Thumbs.db
 desktop.ini
 /release/
+/agent/config/
+/api/deploy/bifrost.local.json
 
 # Public example files only
 !/agent/.env.example

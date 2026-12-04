@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "connections": [
+    {
+      "id": "gateway",
+      "mode": "gateway",
+      "provider": "openai",
+      "baseUrl": "http://model-gateway:8080/openai",
+      "credentialEnv": "GATEWAY_API_KEY",
+      "gateway": {
+        "type": "bifrost",
+        "version": "2.8.0",
+        "singleSubmission": false
+      }
+    }
+  ],
+  "profiles": [
+    {
+      "id": "chat",
+      "label": "My chat and vision model",
+      "connectionId": "gateway",
+      "model": "openai/YOUR_ENABLED_CHAT_MODEL_ID",
+      "apiFlavor": "chat_completions",
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "maxInputImages": 4
+      }
+    },
+    {
+      "id": "image",
+      "label": "My image model",
+      "connectionId": "gateway",
+      "model": "openai/YOUR_ENABLED_IMAGE_MODEL_ID",
+      "apiFlavor": "openai_images",
+      "capabilities": {
+        "generate": true,
+        "edit": true,
+        "references": true,
+        "mask": false,
+        "maxReferenceImages": 4,
+        "supportedSizes": [
+          "1024x1024"
+        ]
+      }
+    }
+  ],
+  "defaults": {
+    "main": "chat",
+    "vision": "follow_main",
+    "imageGenerate": "image",
+    "imageEdit": "follow_image_generate"
+  }
+}

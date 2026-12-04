@@ -31,9 +31,10 @@ Public defaults and [Agent documentation](docs/agent-guide.en.md) are available 
 
 ## Run with Docker Compose
 
-From the repository root, with Docker and the Compose plugin installed:
+From the repository root, with Docker and the Compose plugin installed. First create the local Agent configuration if it does not exist:
 
 ```sh
+cp -n agent/.env.example agent/.env
 docker compose -f api/deploy/compose.yaml up --build -d
 ```
 
@@ -52,11 +53,15 @@ ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
 docker compose --env-file agent/.env -f api/deploy/compose.yaml up --build -d
 ```
 
-The built-in provider integration currently targets Volcengine Ark / Doubao. Other providers require compatible adapters; an OpenAI-style SDK alone does not guarantee compatibility. Model availability and billing depend on your provider account.
+Choose **Ark, direct OpenAI, direct Gemini, mixed providers or an optional external model gateway**. [Model setup](docs/models.en.md) includes one-key templates, purpose selection and explicit capability checks. Your account determines model access and billing; protocol support does not guarantee every model capability.
 
 The public Compose project is named `canvasweave`, isolating its volumes from the historical development stack. If port 8080 is busy, set `WEB_PORT` to a free port; use different `-p` project names for multiple instances.
 
 Stop with `docker compose -f api/deploy/compose.yaml down`. Avoid `down -v` unless you intend to delete persistent data.
+
+## Model choices and traceable requests
+
+Open **Model settings** to choose chat/planning, vision/review, generation and editing profiles independently. Credentials stay on the server. Configuration checks are free; live tests require confirmation. Each admitted task captures its models, so later setting changes do not switch an existing run. Result source details show requested versus reported model, ordered reference image hashes and the effective prompt. Optional [Bifrost deployment](docs/models.en.md#optional-bifrost-deployment) stays outside the default three-service stack.
 
 ## Develop from source
 

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "connections": [
+    {
+      "id": "openai",
+      "mode": "direct",
+      "provider": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "credentialEnv": "OPENAI_API_KEY"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "chat",
+      "label": "My chat and vision model",
+      "connectionId": "openai",
+      "model": "YOUR_ENABLED_CHAT_MODEL_ID",
+      "apiFlavor": "chat_completions",
+      "capabilities": {
+        "tools": true,
+        "vision": true,
+        "maxInputImages": 4
+      }
+    },
+    {
+      "id": "image",
+      "label": "My image model",
+      "connectionId": "openai",
+      "model": "YOUR_ENABLED_IMAGE_MODEL_ID",
+      "apiFlavor": "openai_images",
+      "capabilities": {
+        "generate": true,
+        "edit": true,
+        "references": true,
+        "mask": false,
+        "maxReferenceImages": 4,
+        "supportedSizes": [
+          "1024x1024"
+        ]
+      }
+    }
+  ],
+  "defaults": {
+    "main": "chat",
+    "vision": "follow_main",
+    "imageGenerate": "image",
+    "imageEdit": "follow_image_generate"
+  }
+}

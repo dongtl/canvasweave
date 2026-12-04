@@ -26,6 +26,7 @@ import { nodeValidationErrors } from "./node-validation";
 import type { AgentWorkspace } from "./agent-collaboration";
 import { AgentTeam } from "./AgentTeam";
 import { AgentSettings } from "./AgentSettings";
+import { ModelSettings } from "./ModelSettings";
 import { friendlyRunError } from "./run-notice";
 import { Resources } from "./Resources";
 import { TaskActivities, CurrentActivitySummary, activityStatusLabels } from "./TaskActivities";
@@ -124,6 +125,7 @@ function matchesLayoutResult(task: Task, pending: PendingLayout) {
         Array.isArray(task.graph?.nodes) && matchesLayout(task.graph, reverseLayout(pending.change));
 }
 export function App() {
+    const [modelSettingsOpen,setModelSettingsOpen]=useState(false);
     const locale=useLocale();
     const [railCollapsed, setRailCollapsed] = useState(savedRailPreference);
     const [layoutUndo, setLayoutUndo] = useState<{
@@ -1304,12 +1306,12 @@ export function App() {
             <summary aria-label={tr("\u66F4\u591A\u9879\u76EE\u64CD\u4F5C")}><MoreHorizontal size={18}/></summary>
             <div>
               <button onClick={() => setResourceOpen(true)}><Library size={16}/>{tr("\u8D44\u6E90\u5E93")}</button>
-              <button onClick={() => setAgentSettingsOpen(true)}><Settings2 size={16}/>{tr("Agent \u8BBE\u7F6E")}</button>
+              <button onClick={()=>setModelSettingsOpen(true)}><Settings2 size={16}/>{tr('模型设置')}</button><button onClick={() => setAgentSettingsOpen(true)}><Settings2 size={16}/>{tr("Agent \u8BBE\u7F6E")}</button>
               <button disabled={!snapshot || workflowSaving} onClick={() => void saveWorkflow()}><Save size={16}/>{workflowSaving ? tr("\u6B63\u5728\u4FDD\u5B58\u5DE5\u4F5C\u6D41\u2026") : tr("\u4FDD\u5B58\u5DE5\u4F5C\u6D41")}</button>
               <button onClick={() => setCreateOpen(true)}><Plus size={16}/>{tr("\u65B0\u5EFA\u9879\u76EE")}</button>
             </div>
           </details>
-        </div> : <div className="home-header-actions"><span className="workspace-label"><HardDrive size={14}/>{tr("\u672C\u5730\u5DE5\u4F5C\u7A7A\u95F4")}</span><details className="project-menu home-menu"><summary aria-label={tr("\u5DE5\u4F5C\u7A7A\u95F4\u64CD\u4F5C")}><MoreHorizontal size={18}/></summary><div><button onClick={() => setResourceOpen(true)}><Library size={16}/>{tr("\u8D44\u6E90\u5E93")}</button><button onClick={() => setAgentSettingsOpen(true)}><Settings2 size={16}/>{tr("Agent \u8BBE\u7F6E")}</button></div></details></div>}
+        </div> : <div className="home-header-actions"><span className="workspace-label"><HardDrive size={14}/>{tr("\u672C\u5730\u5DE5\u4F5C\u7A7A\u95F4")}</span><details className="project-menu home-menu"><summary aria-label={tr("\u5DE5\u4F5C\u7A7A\u95F4\u64CD\u4F5C")}><MoreHorizontal size={18}/></summary><div><button onClick={() => setResourceOpen(true)}><Library size={16}/>{tr("\u8D44\u6E90\u5E93")}</button><button onClick={()=>setModelSettingsOpen(true)}><Settings2 size={16}/>{tr('模型设置')}</button><button onClick={() => setAgentSettingsOpen(true)}><Settings2 size={16}/>{tr("Agent \u8BBE\u7F6E")}</button></div></details></div>}
       </header>
       <nav id="workbench-rail" className="app-rail" aria-label={tr("\u4E3B\u5BFC\u822A")}>
         <span className="nav-section-label">{tr("\u5DE5\u4F5C\u7A7A\u95F4")}</span>
@@ -1324,6 +1326,7 @@ export function App() {
         </>}
         <button title={tr("\u8D44\u6E90\u5E93")} aria-label={tr("\u8D44\u6E90\u5E93")} onClick={() => setResourceOpen(true)}><Library size={18}/><span className="nav-label">{tr("\u8D44\u6E90\u5E93")}</span></button>
         <div className="rail-bottom">
+          <button title={tr('模型设置')} aria-label={tr('模型设置')} onClick={()=>setModelSettingsOpen(true)}><Settings2 size={18}/><span className="nav-label">{tr('模型设置')}</span></button>
           <span className="local-status"><HardDrive size={14}/>{tr("\u6587\u4EF6\u4E0E\u8BB0\u5F55\u4FDD\u5B58\u5728\u672C\u673A")}</span>
           <button title={tr("Agent \u8BBE\u7F6E")} aria-label={tr("Agent \u8BBE\u7F6E")} onClick={() => setAgentSettingsOpen(true)}><Settings2 size={18}/><span className="nav-label">{tr("Agent \u8BBE\u7F6E")}</span></button>
         </div>
@@ -1630,5 +1633,6 @@ export function App() {
         </ol>
       </Modal>}
       {agentSettingsOpen && <AgentSettings close={() => setAgentSettingsOpen(false)}/>}
+      {modelSettingsOpen && <ModelSettings close={()=>setModelSettingsOpen(false)}/>}
     </div>);
 }

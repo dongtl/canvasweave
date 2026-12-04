@@ -99,7 +99,7 @@ export function CanvasActions(p:Props) {
         if(receipt.run)setPanel({kind:"result",id:image.id,runId:receipt.run.id});
       })}/>}
       {panel.kind==="scope"&&<Scope key={image.id} image={image} snapshot={p.snapshot} busy={saving} close={close} start={(plan,nodeIds)=>void execute(async()=>{
-        const receipt=await p.submit({kind:"update",contentId:image.id,scopeHash:plan.scopeHash,nodeIds},p.snapshot.task.revision);
+        const receipt=await p.submit({kind:"update",contentId:image.id,scopeHash:plan.scopeHash,modelSelectionToken:plan.modelSelection?.token,nodeIds},p.snapshot.task.revision);
         if(receipt.run)setPanel({kind:"result",id:image.id,runId:receipt.run.id});
       })}/>}
       {panel.kind==="result"&&(run?<Result run={run} snapshot={p.snapshot} image={image} busy={saving} close={close} showRun={()=>{close();p.showRun(run.id);}} compare={id=>open({kind:"compare",id:image.id,assetId:id})} edit={v=>edit(image,v)} retry={ids=>void execute(async()=>{
@@ -176,6 +176,7 @@ function Scope({image,snapshot,busy,close,start}:{image:CanvasImageView;snapshot
     {plan?.items.map(item=><label className="scope-row" key={item.nodeId}><input type="checkbox" checked={ids.includes(item.nodeId)} disabled={!!item.blockedReason||busy} onChange={e=>setIds(old=>changeScope(plan.items,old,item.nodeId,e.target.checked))}/><span><strong>{item.label}</strong><small>{item.blockedReason?tr(item.blockedReason):item.dependencies.length?tr("依赖：{names}",{names:item.dependencies.map(id=>plan.items.find(i=>i.nodeId===id)?.label??id).join(getLocale()==="en"?", ":"、")}):tr("可直接更新")}</small></span><em>{item.modelCalls?"AI ×"+item.modelCalls:tr("本地 ×")+item.localTasks}</em></label>)}
     {plan&&!plan.items.length&&<p>{tr("当前没有需要更新的后续结果。")}</p>}
     <p className="action-note">{tr("所选 {count} 项 · 模型调用 {calls} 次 · 本地处理 {tasks} 次",{count:checked.length,calls:checked.reduce((n,i)=>n+i.modelCalls,0),tasks:checked.reduce((n,i)=>n+i.localTasks,0)})}</p>
+    {!!plan?.modelSelection?.profiles.length&&<details><summary>{tr('本次更新使用的模型')}</summary>{plan.modelSelection.profiles.filter(p=>p.id).map(p=><p key={p.purpose}>{tr(p.purpose==='main'?'对话与规划':p.purpose==='vision'?'看图与审阅':p.purpose==='imageGenerate'?'图片生成':'图片修改')} · {p.label} · {p.model}</p>)}<small>{tr('提交前会核对模型选择；设置变化时需重新读取范围。')}</small></details>}
     <button disabled={busy} onClick={()=>setReload(n=>n+1)}>{tr("重新读取范围")}</button></div>
     <footer><button onClick={close} disabled={busy}>{tr("暂不更新")}</button><button className="primary" disabled={busy||!checked.length||!!plan?.blockedReason||plan?.source.assetId!==image.current.assetId} onClick={()=>plan&&start(plan,ids)}>{tr("更新 {count} 项结果",{count:checked.length})}</button></footer></>;
 }
