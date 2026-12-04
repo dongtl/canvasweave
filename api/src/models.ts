@@ -117,7 +117,7 @@ export class ModelService{
     const saved=await this.preferences(db);
     const catalog=required?await this.catalog():undefined;
     const bindings=saved?.bindings??catalog?.defaults;
-    const token=hash({version:saved?.version??0,catalogRevision:catalog?.revision??null,bindings:bindings??null});
+    const token=(required?'models:':'local:')+hash({version:saved?.version??0,catalogRevision:catalog?.revision??null,bindings:bindings??null});
     return {token,version:saved?.version??0,catalogRevision:catalog?.revision??null,
       profiles:catalog?modelPurposes.map(purpose=>{let id=bindings![purpose];if(id==='follow_main')id=bindings!.main;if(id==='follow_image_generate')id=bindings!.imageGenerate;
         const p=catalog.profiles.find(p=>p.id===id);return {purpose,id:p?.id??null,label:p?.label??null,model:p?.model??null};}):[]};
@@ -128,12 +128,14 @@ export class ModelService{
       return structuredClone(source.modelSnapshot);
     }
     const required=requiredModelPurposes(run,input);
-    if(!required.length&&expectedToken!==undefined){const preview=await this.preview(db,false);if(preview.token!==expectedToken)
+    // A user can select only local steps from a preview that also listed paid steps.
+    // Verify against the preview's boundary, rather than changing its meaning here.
+    if(!required.length&&expectedToken!==undefined){const preview=await this.preview(db,expectedToken.startsWith('models:'));if(preview.token!==expectedToken)
       throw new ApiError(409,'CANVAS_MODEL_CHANGED','模型选择已变化，请重新预览后确认更新。');}
     if(!required.length)return localModelSnapshot();
     const saved=await this.preferences(db),catalog=await this.catalog();
     const bindings=saved?.bindings??catalog.defaults;
-    if(expectedToken!==undefined&&hash({version:saved?.version??0,catalogRevision:catalog.revision,bindings})!==expectedToken)
+    if(expectedToken!==undefined&&'models:'+hash({version:saved?.version??0,catalogRevision:catalog.revision,bindings})!==expectedToken)
       throw new ApiError(409,'CANVAS_MODEL_CHANGED','模型选择已变化，请重新预览后确认更新。');
     return this.resolve(bindings,required,catalog.revision,saved?.version??0);
   }

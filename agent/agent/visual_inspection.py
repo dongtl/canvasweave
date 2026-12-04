@@ -168,7 +168,12 @@ class InspectionChatModel(BaseChatModel):
     _mode: str = PrivateAttr()
 
     def __init__(self, inner, inspection, *, mode='bridge', **kwargs):
-        super().__init__(profile=getattr(inner, 'profile', None), **kwargs)
+        profile = deepcopy(getattr(inner, 'profile', None) or {})
+        if mode == 'bridge':
+            # Deep Agents filters media before this boundary. The composite
+            # accepts images through vision even when the inner chat model cannot.
+            profile.update(image_inputs=True, image_tool_message=True)
+        super().__init__(profile=profile, **kwargs)
         self._inner, self._inspection, self._mode = inner, inspection, mode
 
     @property

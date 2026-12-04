@@ -191,6 +191,17 @@ test('manual node forms use the selected image model limits and do not retain Ar
   assert.equal(generate.capabilities.selectedModel.id,'image-a');
 });
 
+test('a local subset of a mixed downstream preview accepts its original model token and still rejects changed catalog',async t=>{
+ const {models,state}=await fixture(t);
+ const db={table:(name:string)=>name,one:async()=>undefined} as any;
+ const preview=await models.preview(db,true);
+ const run={operation:'export'} as any,input={run} as any;
+ const snapshot=await models.capture(db,run,input,undefined,preview.token);
+ assert.equal(snapshot.localOnly,true);
+ state.catalog.revision='b'.repeat(64);
+ await assert.rejects(models.capture(db,run,input,undefined,preview.token),(e:any)=>e.code==='CANVAS_MODEL_CHANGED');
+});
+
 test('legacy Ark catalog keeps supported existing default tier and custom-size controls',async t=>{
   const {app,state}=await fixture(t);state.catalog.legacy=true;
   state.catalog.profiles[2].capabilitySource='legacy_configuration';

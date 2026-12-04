@@ -57,6 +57,17 @@ class VisualInspectionTests(unittest.TestCase):
         self.assertEqual(receipt['images'][0]['version'], 3)
         self.assertEqual(receipt['snapshotId'], 'snapshot-id')
 
+    def test_bridge_accepts_images_before_deepagents_can_scrub_them(self):
+        service, _, _ = self.service()
+        main = CapturingModel()
+        main.profile = {'image_inputs': False, 'tool_calling': True}
+        bridge = InspectionChatModel(main, service)
+        self.assertTrue(bridge.profile['image_inputs'])
+        self.assertTrue(bridge.bind_tools([]).profile['image_inputs'])
+        self.assertFalse(main.profile['image_inputs'])
+        audited = InspectionChatModel(main, service, mode='audit')
+        self.assertFalse(audited.profile['image_inputs'])
+
     def test_observation_is_cached_only_for_same_pixels_question_and_model_within_run(self):
         service, vision, events = self.service()
         first = service.inspect([image_block()], 'Describe')

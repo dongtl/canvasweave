@@ -79,5 +79,6 @@ desktop.ini
 !/test/integration/make-local-fixture.py
 !/test/integration/README.md
 !/test/integration/test-local-business.mjs
+!/test/integration/test-models.mjs
 !/test/integration/test-ux.mjs
 !/test/integration/test-web.mjs
