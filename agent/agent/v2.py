@@ -440,8 +440,9 @@ def _admitted_inactive_nodes(nodes, control_order, incoming, reuse):
 
 
 class V2Executor:
-    def __init__(self, business, model=None, image_model=None, ensure_running=None):
+    def __init__(self, business, model=None, image_model=None, ensure_running=None, *, vision_model=None):
         self.api, self.model, self.image_model = business, model, image_model
+        self.vision_model = vision_model
         self.ensure_running = ensure_running or (lambda: None)
         self._canvas_image_inputs = {}
 
@@ -573,8 +574,12 @@ class V2Executor:
                         raise ValueError(f'Resolved input type mismatch: {node_id}.{key}')
                 config = {key: _render_template(value, outputs) if isinstance(value, str) else value
                           for key, value in config.items()}
+                purpose = ('vision' if inputs.get('images') else 'main') if node['type'] == 'llm' else (
+                    'imageEdit' if node['type'] == 'image.edit' else 'imageGenerate')
+                model_profile = (run.get('modelSnapshot', {}).get('profiles') or {}).get(purpose) if node['type'] in _PAID else None
                 fingerprint = _digest({'type': node['type'], 'version': definition['version'],
-                                       'config': config, 'inputs': inputs})
+                                       'config': config, 'inputs': inputs,
+                                       **({'modelProfileRevision': model_profile['revision']} if model_profile else {})})
                 prior = next((old for old in reversed(history) if old.get('nodeId') == node_id and
                               old.get('status') == 'succeeded' and old.get('inputHash') == fingerprint), None)
                 if node['type'] in _PAID and any(old.get('nodeId') == node_id and old.get('status') in {'unknown', 'running'}
@@ -641,8 +646,11 @@ class V2Executor:
         if not isinstance(inputs.get('prompt'), str) or not inputs['prompt'].strip():
             raise ValueError('Prompt is required')
         if kind == 'llm':
-            if config.get('modelId') != 'default' or self.model is None:
+            selected_model = self.vision_model if inputs.get('images') and self.vision_model is not None else self.model
+            if config.get('modelId') != 'default' or selected_model is None:
                 raise ValueError('Authorized text model is unavailable')
+            if hasattr(selected_model, 'require'):
+                selected_model.require()
             refs = inputs.get('images') or []
         else:
             if self.image_model is None: raise ValueError('Image model is unavailable')
@@ -728,7 +736,8 @@ class V2Executor:
                         for ref in refs]) if refs else inputs['prompt']
             self.ensure_running()
             try:
-                response = self.model.invoke([HumanMessage(content=content)])
+                selected_model = self.vision_model if refs and self.vision_model is not None else self.model
+                response = selected_model.invoke([HumanMessage(content=content)])
             except Exception as exc:
                 if _known_rejection(exc): raise ValueError('Text model rejected the request') from None
                 raise UnknownSubmission('文本模型请求结果尚不确定，请先核实服务商记录，勿自动重发。') from exc

@@ -134,12 +134,16 @@ class Executor:
         digest = _input_hash(inputs)
         assets = snap["assets"]
         strategy = data.get("strategy", "generate")
+        required_model = (self.image_model.profile_revision_for('image.edit' if strategy == 'edit' else 'image.generate')
+                          if strategy != 'preserve' and hasattr(self.image_model, 'profile_revision_for') else None)
+        def matching_model(asset):
+            return not required_model or asset.get('metadata', {}).get('modelReceipt', {}).get('profileRevision') == required_model
         background_inputs = {k: inputs[k] for k in ("prompt", "sourceIds", "strategy", "feedback", "repairRegion", "baseAssetId")}
         background_hash = _input_hash(background_inputs)
         saved_background = next((a for a in sorted(assets, key=lambda x: x.get("version", 0), reverse=True)
-            if a["kind"] == "generated" and a.get("nodeId") == node["id"] and a.get("metadata",{}).get("backgroundHash") == background_hash), None)
+            if a["kind"] == "generated" and a.get("nodeId") == node["id"] and a.get("metadata",{}).get("backgroundHash") == background_hash and matching_model(a)), None)
         saved_layout = next((a for a in sorted(assets, key=lambda x: x.get("version", 0), reverse=True)
-            if a["kind"] == "layout" and a.get("nodeId") == node["id"] and a.get("metadata",{}).get("inputHash") == digest), None)
+            if a["kind"] == "layout" and a.get("nodeId") == node["id"] and a.get("metadata",{}).get("inputHash") == digest and matching_model(a)), None)
         version = max((a.get("version", 0) for a in assets if a.get("nodeId") == node["id"] and a["kind"] == "layout"), default=0) + 1
         background_version = max((a.get("version", 0) for a in assets if a.get("nodeId") == node["id"] and a["kind"] == "generated"), default=0) + 1
         refs = data.get("sourceIds") or []
@@ -197,7 +201,8 @@ class Executor:
         final = self.api.upload(task_id, layout,
             {"taskId":task_id,"kind":"layout","filename":f"{node['id']}-v{version}.png", "mimeType":"image/png",
              "nodeId":node["id"],"version":version,"metadata":{"inputHash":digest,"strategy":strategy,
-                  "generatedAssetId":generated_asset["id"] if generated_asset else None,"baseAssetId":data.get("baseAssetId"),"feedback":data.get("feedback")}})
+                  "generatedAssetId":generated_asset["id"] if generated_asset else None,"baseAssetId":data.get("baseAssetId"),"feedback":data.get("feedback"),
+                  **({'modelReceipt': generated_asset['metadata']['modelReceipt']} if generated_asset and generated_asset.get('metadata', {}).get('modelReceipt') else {})}})
         self.api.update_node(task_id, node["id"], {"assetId":final["id"],"version":version,"phase":"completed","inputHash":digest}, {**inputs, "operationId":operation_id})
         return final
 

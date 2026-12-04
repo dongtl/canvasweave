@@ -124,9 +124,10 @@ def _text(content) -> str:
 
 
 class DeepConversation:
-    def __init__(self, model, checkpointer, model_context=None):
+    def __init__(self, model, checkpointer, model_context=None, *, session_namespace=''):
         self.model, self.checkpointer = model, checkpointer
         self.model_context = model_context
+        self.session_namespace = session_namespace
 
     def respond(self, task_id: str, run_id: str, message: str, selected_node_ids: list[str],
                 history: list[dict], tools: list, emit: Callable[[dict], None],
@@ -143,6 +144,8 @@ class DeepConversation:
         if self.model is None:
             raise ValueError('Authorized text model is not configured')
         thread_id = task_id + (':specialist:' + thread_key if thread_key else ':deep-chat')
+        if self.session_namespace:
+            thread_id += ':' + self.session_namespace
         # Use Deep Agents' graph budget. A graph step includes middleware nodes,
         # so a small override can stop ordinary multi-page/tool work prematurely.
         config = {'configurable': {'thread_id': thread_id}}

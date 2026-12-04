@@ -136,6 +136,14 @@ def register(definition, handler):
 
 
 def list_definitions(image_model_name: str | None = None, *, profile_constraints: dict | None = None):
+    if profile_constraints is None:
+        from .model_runtime import active_bundle
+        bundle = active_bundle.get()
+        if bundle is not None:
+            profile_constraints = {kind: {**profile['capabilities'], 'verified': False,
+                'allowCustomSize': False, 'source': profile['capabilitySource']}
+                for kind, purpose in (('image.generate', 'imageGenerate'), ('image.edit', 'imageEdit'))
+                if (profile := bundle.snapshot['profiles'].get(purpose)) is not None}
     definitions = deepcopy(list(DEFINITIONS.values()))
     constraints = image_constraints(image_model_name)
     for item in definitions:
@@ -144,6 +152,8 @@ def list_definitions(image_model_name: str | None = None, *, profile_constraints
         selected = (profile_constraints or {}).get(item['type'], constraints)
         if selected:
             item['capabilities']['imageConstraints'] = deepcopy(selected)
+            if selected.get('supportedSizes'):
+                item['defaults']['config']['size'] = selected['supportedSizes'][0]
             if selected.get('maxReferenceImages') is not None:
                 item['inputSchema']['properties']['references']['maxItems'] = max(0,
                     selected['maxReferenceImages'] - (1 if item['type'] == 'image.edit' else 0))

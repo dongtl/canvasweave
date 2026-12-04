@@ -20,7 +20,8 @@ from .business import BusinessAPI
 from .config import Settings
 from .executor import Executor, LegacyImageNeedsManualRun
 from .image_model import ImageModel, image_uri
-from .models import ModelRegistry
+from .models import ModelRegistry, ModelConfigurationError
+from .model_runtime import active_bundle, activate_bundle, build_model_bundle, scoped_client
 from .planning import parse_json, planning_prompt, validate_plan
 from .v2 import V2Executor
 from .canvas_tools import build_canvas_tools
@@ -175,8 +176,15 @@ def build_graph_edit(task: dict, action: str, node_id: str, target_id: str, data
 
 
 class AgentRuntime:
-    def __init__(self, settings: Settings, business: BusinessAPI | None = None, model=None, image_model=None):
+    model = scoped_client('model')
+    executor = scoped_client('executor')
+    v2_executor = scoped_client('v2_executor')
+    conversation = scoped_client('conversation')
+    model_context = scoped_client('model_context')
+
+    def __init__(self, settings: Settings, business: BusinessAPI | None = None, model=None, image_model=None, *, model_factory=None):
         self.settings = settings
+        self._model_factory = model_factory
         self._resources = ExitStack()
         self._execution_lock = threading.Lock()
         self._chat_lock = threading.Lock()
@@ -200,7 +208,7 @@ class AgentRuntime:
             if business is None:
                 self._resources.callback(self.api.client.close)
             self.model_context = load_model_context(settings.text_model, settings.model_context_profiles_path)
-            if model is None and settings.model_key:
+            if model is None and settings.model_key and self.models.legacy:
                 model_http = httpx.Client()
                 self._resources.callback(model_http.close)
                 self.model = ChatOpenAI(model=settings.text_model, api_key=settings.model_key,
@@ -209,7 +217,7 @@ class AgentRuntime:
                                         http_client=model_http, profile=self.model_context.profile() or None)
             else:
                 self.model = model
-            self.executor = Executor(self.api, image_model or (ImageModel(settings.model_key, settings.image_model, settings.ark_base_url) if settings.model_key else None),
+            self.executor = Executor(self.api, image_model or (ImageModel(settings.model_key, settings.image_model, settings.ark_base_url) if settings.model_key and self.models.legacy else None),
                                      ensure_running=self._ensure_running)
             self.v2_executor = V2Executor(self.api, self.model, self.executor.image_model,
                                           ensure_running=self._ensure_running)
@@ -423,7 +431,15 @@ class AgentRuntime:
                 add_review_after, plan_current_task, update_image_node, execute_nodes, export_results]
 
     def _delivery_reviewer(self, task_id, run_id):
-        return DeliveryReviewer(self.api, self.model,
+        bundle = active_bundle.get()
+        if bundle is not None and bundle.owner is self:
+            try:
+                review_model = bundle.vision
+            except ModelConfigurationError:
+                review_model = None
+        else:
+            review_model = self.model
+        return DeliveryReviewer(self.api, review_model,
             lambda: self._ensure_running(run_id), lambda item: self._emit_conversation_event(task_id, run_id, item))
 
     def _tools_v2(self, task_id: str, run_id: str, resources=None, on_skill_read=None, *, request_review=None):
@@ -710,6 +726,22 @@ class AgentRuntime:
         return response
 
     def execute(self, payload: dict):
+        snapshot = payload['run'].get('modelSnapshot')
+        if snapshot is not None:
+            if getattr(self, 'models', None) is None:
+                raise ModelConfigurationError('The model registry is unavailable', code='MODEL_UNAVAILABLE')
+            with build_model_bundle(self.models, snapshot, checkpointer=self.checkpointer, api=self.api,
+                    ensure_running=self._ensure_running, emit=lambda item: self._emit_conversation_event(
+                        payload['task']['id'], payload['run']['id'], item), task_id=payload['task']['id'],
+                    run_id=payload['run']['id'], owner=self, client_factory=self._model_factory) as bundle:
+                with activate_bundle(bundle):
+                    return self._execute_payload(payload)
+        if getattr(self, 'models', None) is not None and not self.models.legacy and (payload['run'].get('operation') in {'chat', 'resume', 'delegate', 'generate'}
+                or any(n['type'] in {'llm', 'image.generate', 'image.edit', 'image'} for n in payload['task']['graph']['nodes'])):
+            raise ModelConfigurationError('Capture a model selection before starting this operation', code='MODEL_SNAPSHOT_REQUIRED')
+        return self._execute_payload(payload)
+
+    def _execute_payload(self, payload: dict):
         run, task = payload["run"], payload["task"]
         task_id = task["id"]
         with request_context(current_request_id() or run["id"], task_id, run["id"]):

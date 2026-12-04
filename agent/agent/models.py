@@ -12,10 +12,14 @@ from .image_model import image_constraints
 
 PURPOSES = ('main', 'vision', 'imageGenerate', 'imageEdit')
 REQUIRED_CAPABILITY = {'main': 'tools', 'vision': 'vision', 'imageGenerate': 'generate', 'imageEdit': 'edit'}
+PURPOSE_FLAVORS = {'main': {'chat_completions', 'responses', 'gemini_generate_content'},
+                  'vision': {'chat_completions', 'responses', 'gemini_generate_content'},
+                  'imageGenerate': {'ark_images', 'openai_images', 'gemini_generate_content', 'gemini_interactions'},
+                  'imageEdit': {'ark_images', 'openai_images', 'gemini_generate_content', 'gemini_interactions'}}
 FLAGS = {'tools', 'vision', 'generate', 'edit', 'references', 'mask', 'structuredOutput'}
 LIMITS = {'maxReferenceImages', 'maxInputImages', 'maxImageBytes', 'maxPixels',
           'contextWindowTokens', 'maxInputTokens', 'maxOutputTokens'}
-FLAVORS = {'chat_completions', 'ark_images', 'openai_images', 'gemini_generate_content', 'gemini_interactions'}
+FLAVORS = {'chat_completions', 'responses', 'ark_images', 'openai_images', 'gemini_generate_content', 'gemini_interactions'}
 
 
 class ModelConfigurationError(ValueError):
@@ -56,6 +60,7 @@ class ModelRegistry:
     def __init__(self, settings):
         self._connections, self._profiles, self._credentials = {}, {}, {}
         self.manager_url = settings.model_manager_url
+        self.context_profiles_path = settings.model_context_profiles_path
         self.legacy = not settings.model_profiles_path
         try:
             if self.legacy:
@@ -71,6 +76,11 @@ class ModelRegistry:
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             raise ModelConfigurationError('Model profiles file is missing or invalid') from None
         self.revision = fingerprint({'connections': self._connections, 'profiles': self._profiles, 'defaults': self.defaults})
+        public_strings = [str(value) for profile in self._profiles.values()
+                          for value in (profile['id'], profile['label'], profile['model'], profile['baseUrl'])]
+        if any(secret and any(secret == value or len(secret) >= 8 and secret in value for value in public_strings)
+               for secret in self._credentials.values()):
+            raise ModelConfigurationError('A credential was entered in a public model field; correct the local configuration')
 
     @staticmethod
     def _legacy(settings):
@@ -169,7 +179,7 @@ class ModelRegistry:
             profile = profiles[purpose]
             if not profile or not self._credentials[profile['connectionId']]:
                 raise ModelConfigurationError('Configure credentials for the required model purpose', code='MODEL_UNAVAILABLE', purpose=purpose)
-            if profile['capabilities'].get(REQUIRED_CAPABILITY[purpose]) != 'supported':
+            if profile['capabilities'].get(REQUIRED_CAPABILITY[purpose]) != 'supported' or profile['apiFlavor'] not in PURPOSE_FLAVORS[purpose]:
                 raise ModelConfigurationError('The selected profile does not declare the required capability', code='MODEL_CAPABILITY_UNAVAILABLE', purpose=purpose)
             if purpose.startswith('image') and profile['mode'] == 'gateway' and profile['gateway'].get('singleSubmission') is not True:
                 raise ModelConfigurationError('Image gateway must use a verified single-submission route', code='MODEL_GATEWAY_UNVERIFIED', purpose=purpose)
@@ -199,3 +209,9 @@ class ModelRegistry:
         if not value:
             raise ModelConfigurationError('Model credentials are not configured', code='MODEL_UNAVAILABLE')
         return value
+
+    def redact(self, text):
+        for secret in self._credentials.values():
+            if secret:
+                text = text.replace(secret, '[REDACTED]')
+        return text

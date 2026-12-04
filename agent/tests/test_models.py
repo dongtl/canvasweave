@@ -125,6 +125,20 @@ class ModelsTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()['profiles']['main']['model'], 'account-chat')
 
+    def test_required_purpose_checks_api_form_even_if_admin_declares_wrong_capability(self):
+        data = manifest()
+        data['profiles'][0]['apiFlavor'] = 'openai_images'
+        registry, _, _ = self.registry(data)
+        with self.assertRaises(ModelConfigurationError):
+            registry.resolve(required=['main'])
+
+    def test_accidentally_pasted_credential_cannot_become_a_public_model_name(self):
+        data = manifest()
+        data['profiles'][0]['model'] = 'file-main'
+        with self.assertRaises(ModelConfigurationError) as caught:
+            self.registry(data)
+        self.assertNotIn('file-main', str(caught.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

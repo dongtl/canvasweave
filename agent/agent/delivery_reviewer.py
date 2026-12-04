@@ -10,6 +10,7 @@ from openai import BadRequestError
 
 from .business import AssetUnavailable, api_error_code
 from .workspace_tools import read_pinned_workspace_image
+from .models import ModelConfigurationError
 
 
 _CONTEXT_CHANGED = {
@@ -211,6 +212,8 @@ class DeliveryReviewer:
                 # Keep the reviewer response and callbacks in this private call.
                 response = self.model.invoke([SystemMessage(content=instructions), HumanMessage(content=content)],
                                              config={'callbacks': []}, stream=False)
+            except ModelConfigurationError:
+                return report, *_unchecked(batch, '视觉审阅未完成；已有成果保留为未核验，请检查所选视觉模型。')
             except BadRequestError as exc:
                 if _content_refused(exc):
                     return report, *_unchecked(batch, '审阅服务的内容安全规则拒绝了本批，无法完成检查。')
