@@ -15,6 +15,7 @@ from .runtime import AgentRuntime
 from .diagnostics import configure_logging, close_logging, event, request_context, request_id
 from .node_definitions import list_definitions
 from .agent_resources import ResourceConflict, ResourceDependencyError
+from .models import ModelConfigurationError
 
 
 class ExecuteRequest(BaseModel):
@@ -114,6 +115,26 @@ def resource_runtime(token):
     if not _runtime.settings.internal_token or token != _runtime.settings.internal_token:
         raise HTTPException(status_code=401, detail='Unauthorized')
     return _runtime
+
+
+@app.exception_handler(ModelConfigurationError)
+async def model_configuration_error(_request, error):
+    status = 409 if error.code in {'MODEL_CATALOG_CHANGED', 'MODEL_CONNECTION_CHANGED'} else 400
+    return JSONResponse(status_code=status, content={'code': error.code, 'message': str(error),
+                        'purpose': error.purpose, 'submission': error.submission})
+
+
+@app.get('/v1/models')
+def model_catalog(x_internal_token: str | None = Header(default=None)):
+    return resource_runtime(x_internal_token).models.catalog()
+
+
+@app.post('/v1/models/resolve')
+def resolve_models(body: dict, x_internal_token: str | None = Header(default=None)):
+    registry = resource_runtime(x_internal_token).models
+    if set(body) - {'bindings', 'required', 'expectedRevision'}:
+        raise ModelConfigurationError('Only registered model choices are accepted')
+    return registry.resolve(body.get('bindings'), body.get('required'), body.get('expectedRevision'))
 
 
 @app.get('/v1/agent-resources')

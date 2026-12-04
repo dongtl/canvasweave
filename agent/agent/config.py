@@ -1,11 +1,12 @@
 """Read this service's fields without importing unrelated project credentials."""
 import os
 import re
+import json
 from pathlib import Path
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-MODEL_FIELDS = {"VOLCENGINE_API_KEY", "ARK_API_KEY", "DEMO_TEXT_MODEL", "IMAGE_MODEL", "ARK_BASE_URL", "MODEL_CONTEXT_PROFILES_FILE"}
+MODEL_FIELDS = {"VOLCENGINE_API_KEY", "ARK_API_KEY", "DEMO_TEXT_MODEL", "IMAGE_MODEL", "ARK_BASE_URL", "MODEL_CONTEXT_PROFILES_FILE", "MODEL_PROFILES_FILE", "MODEL_MANAGER_URL"}
 ALLOWED = MODEL_FIELDS | {
     "BUSINESS_API_URL", "INTERNAL_TOKEN", "AGENT_CHECKPOINT_PATH",
     "LOG_LEVEL", "LOG_DIR", "LOG_MAX_BYTES", "LOG_BACKUP_COUNT",
@@ -39,6 +40,9 @@ class Settings:
     log_backup_count: int = 5
     log_secrets: tuple[str, ...] = field(default=(), repr=False)
     model_context_profiles_path: str = ''
+    model_profiles_path: str = ''
+    model_credentials: dict[str, str] = field(default_factory=dict, repr=False)
+    model_manager_url: str = ''
 
 
 def _http_url(value: str, name: str) -> str:
@@ -77,6 +81,28 @@ def load_settings(root: Path | None = None) -> Settings:
             raise ValueError("The specified model environment file does not exist")
         local.update(read_fields(Path(path), MODEL_FIELDS))
     get = lambda name: os.environ[name] if name in os.environ else local.get(name)
+    profiles_file = get('MODEL_PROFILES_FILE')
+    model_profiles_path = _service_path(profiles_file, 'MODEL_PROFILES_FILE', root) if profiles_file else ''
+    credential_fields = set()
+    if model_profiles_path:
+        try:
+            file = Path(model_profiles_path)
+            if file.stat().st_size > 1024 * 1024:
+                raise ValueError
+            manifest = json.loads(file.read_text(encoding='utf-8-sig'))
+            for connection in manifest['connections']:
+                name = connection['credentialEnv']
+                if (not isinstance(name, str) or not re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}', name)
+                        or name in ALLOWED - MODEL_FIELDS):
+                    raise ValueError
+                credential_fields.add(name)
+        except (OSError, ValueError, TypeError, KeyError):
+            raise ValueError('Model profiles file is missing or invalid; check the server-side configuration') from None
+        base_file = Path(os.getenv('PLATFORM_ENV_FILE') or root / '.env')
+        if base_file.is_file():
+            local.update(read_fields(base_file, credential_fields))
+        if model_file := os.getenv('MODELS_ENV_FILE'):
+            local.update(read_fields(Path(model_file), credential_fields))
     text = get("DEMO_TEXT_MODEL") or "doubao-seed-2-0-pro-260215"
     token = get("INTERNAL_TOKEN") or ""
     if environment != "local" and not token:
@@ -107,6 +133,9 @@ def load_settings(root: Path | None = None) -> Settings:
         log_dir=log_dir,
         log_max_bytes=log_max_bytes,
         log_backup_count=log_backup_count,
-        log_secrets=tuple(value for value in (token, get("VOLCENGINE_API_KEY"), get("ARK_API_KEY")) if value),
+        log_secrets=tuple(value for value in (token, get("VOLCENGINE_API_KEY"), get("ARK_API_KEY"), *(get(name) for name in credential_fields)) if value),
         model_context_profiles_path=_service_path(profiles_path, "MODEL_CONTEXT_PROFILES_FILE", root) if profiles_path else "",
+        model_profiles_path=model_profiles_path,
+        model_credentials={name: get(name) or '' for name in credential_fields},
+        model_manager_url=_http_url(get('MODEL_MANAGER_URL'), 'MODEL_MANAGER_URL') if get('MODEL_MANAGER_URL') else '',
     )

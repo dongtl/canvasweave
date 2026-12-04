@@ -20,6 +20,7 @@ from .business import BusinessAPI
 from .config import Settings
 from .executor import Executor, LegacyImageNeedsManualRun
 from .image_model import ImageModel, image_uri
+from .models import ModelRegistry
 from .planning import parse_json, planning_prompt, validate_plan
 from .v2 import V2Executor
 from .canvas_tools import build_canvas_tools
@@ -188,6 +189,7 @@ class AgentRuntime:
         self._closing = False
         self._closed = False
         try:
+            self.models = ModelRegistry(settings)
             path = Path(settings.checkpoint_path)
             path.parent.mkdir(parents=True, exist_ok=True)
             self.checkpoint_connection = sqlite3.connect(path, check_same_thread=False)

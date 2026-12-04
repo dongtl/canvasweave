@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "connections": [
+    {
+      "id": "openai-direct",
+      "mode": "direct",
+      "provider": "openai",
+      "baseUrl": "https://api.openai.com/v1",
+      "credentialEnv": "OPENAI_API_KEY"
+    },
+    {
+      "id": "gemini-direct",
+      "mode": "direct",
+      "provider": "gemini",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "credentialEnv": "GEMINI_API_KEY"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "my-main",
+      "label": "My tool-capable chat model",
+      "connectionId": "openai-direct",
+      "model": "YOUR_ENABLED_TOOL_CAPABLE_MODEL_ID",
+      "apiFlavor": "chat_completions",
+      "capabilities": {"tools": true, "vision": false}
+    },
+    {
+      "id": "my-vision",
+      "label": "My vision model",
+      "connectionId": "gemini-direct",
+      "model": "YOUR_ENABLED_VISION_MODEL_ID",
+      "apiFlavor": "gemini_generate_content",
+      "capabilities": {"vision": true, "maxInputImages": 4}
+    },
+    {
+      "id": "my-image",
+      "label": "My image generation and editing model",
+      "connectionId": "openai-direct",
+      "model": "YOUR_ENABLED_IMAGE_MODEL_ID",
+      "apiFlavor": "openai_images",
+      "capabilities": {
+        "generate": true,
+        "edit": true,
+        "references": true,
+        "mask": false,
+        "maxReferenceImages": 4,
+        "supportedSizes": ["1024x1024"]
+      }
+    }
+  ],
+  "defaults": {
+    "main": "my-main",
+    "vision": "my-vision",
+    "imageGenerate": "my-image",
+    "imageEdit": "follow_image_generate"
+  }
+}
