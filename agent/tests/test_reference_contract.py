@@ -52,6 +52,7 @@ class ReferenceContractTests(unittest.TestCase):
         self.assertNotIn('unselected', reads)
         self.assertNotIn(content['unselected'], references)
         self.assertEqual([metadata['kind'] for _, metadata in uploads], ['generated', 'layout'])
+        self.assertEqual(uploads[0][1]['metadata']['modelReceipt']['referenceCount'], 7)
 
     def test_preservation_without_source_fails_before_paid_call(self):
         executor = V2Executor(SimpleNamespace(), image_model=SimpleNamespace(model='doubao-seedream-5-0-260128'))

@@ -664,6 +664,9 @@ class V2Executor:
                                  '请先执行 document.extract，再绑定其中实际选中的图片素材。')
         if kind != 'llm':
             validate_reference_count(len(refs), getattr(self.image_model, 'model', None))
+            selected_model = self.image_model.for_operation(kind) if hasattr(self.image_model, 'for_operation') else self.image_model
+            if hasattr(selected_model, 'validate'):
+                selected_model.validate(inputs['prompt'], len(refs), config.get('size'))
             if config.get('preserveReference', True) and not refs:
                 raise ValueError('已要求参考原图，但未绑定参考图，已停止生图。请查看并选择对应原图；'
                                  '不能为消除错误删除参考图。仅当用户要纯创意图时明确关闭参考要求。')
@@ -735,6 +738,7 @@ class V2Executor:
             except Exception as exc:
                 raise UnknownSubmission('文本模型已返回，但结果未能保存；请先核实记录，勿自动重发。') from exc
         if kind in {'image.generate', 'image.edit'}:
+            image_model = self.image_model.for_operation(kind) if hasattr(self.image_model, 'for_operation') else self.image_model
             size = config.get('size', '1728x2304')
             count = config.get('count', 1) if kind == 'image.generate' else 1
             input_refs = ( [inputs['image']] if kind == 'image.edit' else [] ) + (inputs.get('references') or [])
@@ -743,7 +747,7 @@ class V2Executor:
                           'referenceAssets': [dict(assetId=ref['assetId'],
                               version=assets[ref['assetId']].get('version'),
                               sha256=hashlib.sha256(raw).hexdigest()) for ref, raw in zip(input_refs, refs)],
-                          'reviewStatus': 'pending', 'model': getattr(self.image_model, 'model', None)}
+                          'reviewStatus': 'pending', 'model': getattr(image_model, 'model', None)}
             event('image.references', 'Image source selection; output requires comparison',
                   nodeId=node_id, nodeRunId=record['id'], referenceCount=len(refs),
                   generationMode=provenance['generationMode'])
@@ -751,7 +755,7 @@ class V2Executor:
             for index in range(count):
                 self.ensure_running()
                 try:
-                    raw = self.image_model.generate(inputs['prompt'], refs, size=size,
+                    raw = image_model.generate(inputs['prompt'], refs, size=size,
                                                     preserve_reference=config.get('preserveReference', True),
                                                     background_only=False)
                 except Exception as exc:
@@ -763,6 +767,9 @@ class V2Executor:
                     if isinstance(exc, ValueError) and not result:
                         raise
                     raise UnknownSubmission('图片提交结果尚不确定，请核对已保存素材及服务商记录，勿自动重发。') from exc
+                finally:
+                    if getattr(image_model, 'last_receipt', None):
+                        record['modelReceipt'] = deepcopy(image_model.last_receipt)
                 try:
                     with Image.open(io.BytesIO(raw)) as image:
                         output = io.BytesIO(); image.convert('RGB').save(output, 'PNG'); raw = output.getvalue()
@@ -770,6 +777,7 @@ class V2Executor:
                         'filename': f'{node_id}-{index+1}.png', 'mimeType': 'image/png', 'nodeId': node_id,
                         'nodeRunId': record['id'],
                         'version': self._version(assets, node_id, 'generated'), 'metadata': {**provenance,
+                            **({'modelReceipt': deepcopy(record['modelReceipt'])} if record.get('modelReceipt') else {}),
                             'executionEvidence': {'nodeRunId': record['id'], 'attemptId': f"{record['id']}:{index + 1}",
                                 'submission': 'sent', 'referenceAssets': provenance['referenceAssets']}}})
                     assets[saved['id']] = saved

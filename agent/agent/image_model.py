@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import re
+from hashlib import sha256
 from time import perf_counter
 from .diagnostics import event
 
@@ -85,7 +86,7 @@ class ImageRequestRejected(ValueError):
                          (f' 请求ID：{provider_request_id}。' if provider_request_id else ''))
 
 
-def _rejection(response: httpx.Response) -> ImageRequestRejected:
+def _rejection(response: httpx.Response, api_key: str = '') -> ImageRequestRejected:
     code = param = None
     request_id = response.headers.get('x-tt-logid') or response.headers.get('x-request-id')
     if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request_id):
@@ -117,6 +118,9 @@ def _rejection(response: httpx.Response) -> ImageRequestRejected:
                 candidate = detail.get('request_id')
                 if isinstance(candidate, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', candidate):
                     request_id = candidate
+    if api_key:
+        code = None if code and api_key in code else code
+        request_id = None if request_id and api_key in request_id else request_id
     return ImageRequestRejected(response.status_code, code, param, request_id)
 
 
@@ -216,9 +220,11 @@ class ImageModel:
         if not api_key:
             raise ValueError("Image model API key is not configured")
         self.api_key, self.model, self.base_url = api_key, model, base_url.rstrip("/")
+        self.last_receipt = None
 
     def generate(self, prompt: str, references: list[bytes], *, size: str | None = None,
                  preserve_reference: bool = True, background_only: bool = True) -> bytes:
+        self.last_receipt = None
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("生图提示词不能为空")
         size = validate_size(size, self.model)
@@ -234,14 +240,23 @@ class ImageModel:
         # whose public model family cannot be inferred from the configured name.
         if references:
             body["image"] = [reference_image_uri(raw) for raw in references]
+        self.last_receipt = {'requestedProvider': 'volcengine', 'requestedModel': self.model,
+            'reportedProvider': None, 'reportedModel': None, 'providerRequestId': None,
+            'evidenceBoundary': 'provider_request', 'referenceCount': len(references),
+            'referenceHashes': [sha256(raw).hexdigest() for raw in references],
+            'userPrompt': prompt, 'effectivePrompt': body['prompt'], 'size': size, 'submission': 'not_sent'}
         try:
             with httpx.Client(timeout=480) as client:
+                self.last_receipt['submission'] = 'sent'
                 response = client.post(self.base_url + "/images/generations", json=body,
                                        headers={"Authorization": "Bearer " + self.api_key})
+                request_id = response.headers.get('x-tt-logid') or response.headers.get('x-request-id')
+                if isinstance(request_id, str) and self.api_key not in request_id and re.fullmatch(r'[A-Za-z0-9_-]{1,128}', request_id):
+                    self.last_receipt['providerRequestId'] = request_id
                 if response.status_code >= 500:
                     raise UnknownSubmission("图片服务返回服务器错误，提交结果待核实，请勿自动重发")
                 if 400 <= response.status_code < 500:
-                    raise _rejection(response)
+                    raise _rejection(response, self.api_key)
                 response.raise_for_status()
                 try:
                     payload = response.json()
@@ -254,10 +269,12 @@ class ImageModel:
                       duration_ms=round((perf_counter()-started)*1000))
                 return result
         except UnknownSubmission as exc:
+            self.last_receipt['submission'] = 'unknown'
             event('image.unknown', 'Image submission outcome unknown', level='error', error=exc,
                   model=self.model, duration_ms=round((perf_counter()-started)*1000))
             raise
         except (httpx.TimeoutException, httpx.TransportError) as exc:
+            self.last_receipt['submission'] = 'unknown'
             event('image.unknown', 'Image submission outcome unknown', level='error', error=exc,
                   model=self.model, duration_ms=round((perf_counter()-started)*1000))
             raise UnknownSubmission('图片请求连接中断或超时，提交结果待核实，请勿自动重发') from None

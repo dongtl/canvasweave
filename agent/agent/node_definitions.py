@@ -135,15 +135,18 @@ def register(definition, handler):
     HANDLERS[(node_type, version)] = handler
 
 
-def list_definitions(image_model_name: str | None = None):
+def list_definitions(image_model_name: str | None = None, *, profile_constraints: dict | None = None):
     definitions = deepcopy(list(DEFINITIONS.values()))
     constraints = image_constraints(image_model_name)
-    if constraints:
-        for item in definitions:
-            if item['type'] in {'image.generate', 'image.edit'}:
-                item['capabilities']['imageConstraints'] = dict(constraints)
-                item['inputSchema']['properties']['references']['maxItems'] = (
-                    constraints['maxReferenceImages'] - (1 if item['type'] == 'image.edit' else 0))
+    for item in definitions:
+        if item['type'] not in {'image.generate', 'image.edit'}:
+            continue
+        selected = (profile_constraints or {}).get(item['type'], constraints)
+        if selected:
+            item['capabilities']['imageConstraints'] = deepcopy(selected)
+            if selected.get('maxReferenceImages') is not None:
+                item['inputSchema']['properties']['references']['maxItems'] = max(0,
+                    selected['maxReferenceImages'] - (1 if item['type'] == 'image.edit' else 0))
     return definitions
 
 

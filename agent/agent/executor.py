@@ -171,7 +171,8 @@ class Executor:
             operation_id = str(uuid.uuid4())
             if not self.api.claim_image_submission(task_id, node["id"], operation_id, background_hash, inputs):
                 return self._node(task_id, node["id"], node)
-            generated = self.image_model.generate((data.get("prompt") or "") + "\n" + (data.get("feedback") or ""), reference_bytes)
+            selected_model = self.image_model.for_operation('image.edit' if strategy == 'edit' else 'image.generate') if hasattr(self.image_model, 'for_operation') else self.image_model
+            generated = selected_model.generate((data.get("prompt") or "") + "\n" + (data.get("feedback") or ""), reference_bytes)
             if data.get("repairRegion"):
                 with Image.open(io.BytesIO(raw)) as old, Image.open(io.BytesIO(generated)) as edited:
                     generated = _png(paste_repair(old.convert("RGB"), edited.convert("RGB"), data["repairRegion"]))
@@ -181,7 +182,8 @@ class Executor:
             background = generated
             generated_asset = self.api.upload(task_id, generated,
                 {"taskId":task_id,"kind":"generated","filename":f"{node['id']}-v{background_version}-base.png", "mimeType":"image/png",
-                 "nodeId":node["id"],"version":background_version,"metadata":{"backgroundHash":background_hash,"operationId":operation_id,"phase":"completed","baseAssetId":data.get("baseAssetId"),"feedback":data.get("feedback")}})
+                 "nodeId":node["id"],"version":background_version,"metadata":{"backgroundHash":background_hash,"operationId":operation_id,"phase":"completed","baseAssetId":data.get("baseAssetId"),"feedback":data.get("feedback"),
+                    **({'modelReceipt': selected_model.last_receipt} if getattr(selected_model, 'last_receipt', None) else {})}})
             self.api.update_node(task_id, node["id"], {"generatedAssetId":generated_asset["id"],"phase":"background_saved"}, {**background_inputs, "operationId":operation_id})
         elif strategy != "preserve":
             generated_asset = saved_background

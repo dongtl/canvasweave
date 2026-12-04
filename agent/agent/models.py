@@ -15,7 +15,7 @@ REQUIRED_CAPABILITY = {'main': 'tools', 'vision': 'vision', 'imageGenerate': 'ge
 FLAGS = {'tools', 'vision', 'generate', 'edit', 'references', 'mask', 'structuredOutput'}
 LIMITS = {'maxReferenceImages', 'maxInputImages', 'maxImageBytes', 'maxPixels',
           'contextWindowTokens', 'maxInputTokens', 'maxOutputTokens'}
-FLAVORS = {'chat_completions', 'ark_images', 'openai_images', 'gemini_generate_content'}
+FLAVORS = {'chat_completions', 'ark_images', 'openai_images', 'gemini_generate_content', 'gemini_interactions'}
 
 
 class ModelConfigurationError(ValueError):
