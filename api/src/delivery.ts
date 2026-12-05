@@ -4,10 +4,12 @@ import type {AcceptanceBinding, AcceptanceItem, Asset, DeliveryAssignment, Deliv
   DeliveryItem, DeliveryOutput, DeliveryReport, DeliverySession, DeliveryStatus, DeliveryVerdict, Goal, ImageIdentity, NodeRun, Run, StructuralRule, Task, WorkflowNode} from './contracts.js';
 import {bindingIssue, deliveryRecords, executedMaterialIds, executionWithAncestors, inputCoverageIssue, isPaidImageNode, requirementMessages, selectedOutput} from './acceptance.js';
 import {object} from './domain.js';
+import {executionEvidence} from './execution-evidence.js';
 
 export interface DeliveryData {
   task:Task; goals:Goal[]; goal:Goal; assets:Asset[]; records:NodeRun[]; runs:Run[];
   semanticRevision:number; sessions:DeliverySession[]; imageRequired:boolean;
+  captured?:Map<string,Task['graph']>;
 }
 
 export const requirementCheck = {itemId:'__goal__',checkId:'requirement_coverage',
@@ -203,7 +205,8 @@ export function deriveDeliveryReport(data:DeliveryData):DeliveryReport {
     items.push({id:item.id,description:item.description,outputs,checks:[],status,findings});
   }
   const batches = makeBatches(planned);
-  const scopeHash = hash({protocol,goalId:goal.id,acceptanceRevision:contract?.revision??null,semanticRevision,outputIdentities,batches});
+  const evidence=executionEvidence(data);
+  const scopeHash = hash({protocol,goalId:goal.id,acceptanceRevision:contract?.revision??null,semanticRevision,outputIdentities,batches,executionEvidenceHash:hash(evidence)});
   const latest = sessions.filter(candidate=>candidate.goalId===goal.id&&candidate.scopeHash===scopeHash).at(-1);
   const session = latest?.requirementsHash===requirementsHash?latest:undefined;
   if(latest&&!session) addIssue('DELIVERY_REQUIREMENTS_CHANGED','有新的用户消息，之前的审阅不能用于当前交付');
@@ -245,7 +248,7 @@ export function deriveDeliveryReport(data:DeliveryData):DeliveryReport {
   else if((batches.length>0 && (coverage.verdict!=='passed'||!allBatchesObserved)) ||
     items.some(item=>item.status==='not_checked')) status='not_checked';
   else status='ready';
-  return {goalId:goal.id,acceptanceRevision:contract?.revision??null,scopeHash,requirementsHash,status,issues,items,batches,requirements,...(session?{session}:{})};
+  return {goalId:goal.id,acceptanceRevision:contract?.revision??null,scopeHash,requirementsHash,status,issues,items,batches,requirements,executionEvidence:evidence,...(session?{session}:{})};
 }
 
 export function isImageNode(node:WorkflowNode) {

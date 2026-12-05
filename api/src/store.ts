@@ -815,6 +815,9 @@ export class Store {
       if(reviewSource&&input.reviewRequest) {
         if(continuation&&reviewSource.acceptance)workspace.goal!.acceptance={...structuredClone(reviewSource.acceptance),revision:1,sourceMessageIds:[...reviewSource.acceptance.sourceMessageIds,message.id]};
         const data=await this.loadDeliveryData(db,next,workspace,workspace.goal!);
+        // The immutable review scope must include the same prospective chat
+        // capture that persistRun writes below, including selected positions.
+        data.runs.push(run);data.captured.set(run.id,next.graph);
         run.deliveryReview={mode:input.reviewRequest.mode,sourceGoalId:reviewSource.id,scopeHash:deriveDeliveryReport(data).scopeHash};
       }
       if(question) {

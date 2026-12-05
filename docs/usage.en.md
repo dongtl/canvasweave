@@ -122,4 +122,6 @@ Files, versions, and run records are stored locally. Selecting images, inspectin
 
 Conversation tasks return input and local-processing failures to the assistant with their phase, affected node and saved results. The assistant can use existing tools and diagnostic specialists to correct inputs or plans within your original goal, validate, continue and verify the actual outputs. Successful results are reused when inputs and versions match. Recovery does not delete materials, take the first few images, weaken acceptance criteria or switch models to hide an error.
 
+Reviews also receive the original graph, current graph and actual execution records to check process requirements. A correct image does not prove that a requested processing step occurred. A long text value represented only by its length and hash is not supplied content and cannot support a content-verification claim.
+
 An uncertain submission is checked before another paid request. Missing decisions, access or configuration become a specific saved question. Repeated lack of progress is reported as incomplete. Explicit review-only requests and stopping still prevent automatic creation. This mechanism enables recovery; it does not guarantee the model can solve every problem.

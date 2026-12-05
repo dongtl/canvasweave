@@ -101,6 +101,18 @@ class ReviewService:
 
 
 class ReviewerTests(unittest.TestCase):
+    def test_requirement_review_receives_actual_execution_evidence(self):
+        service=ReviewService()
+        evidence={'originalScopeCaptured':True,'originalGraph':{'nodes':[{'id':'required','type':'tool.json.parse'}]},
+                  'currentGraph':{'nodes':[]},'nodeRuns':[]}
+        service.report['executionEvidence']=evidence
+        def invoke(messages,**kwargs):
+            context=json.loads(messages[-1].content[0]['text'])
+            self.assertEqual(context['executionEvidence'],evidence)
+            self.assertIn('过程',messages[0].content)
+            return self.response(context['assignments'])
+        self.check(service,invoke)
+
     def check(self, service, invoke, ensure_running=lambda: None, profile=None, review_mode=None):
         from agent.delivery_reviewer import DeliveryReviewer
         model = None if invoke is None else type('Model', (), {'invoke': staticmethod(invoke), 'profile': profile})()

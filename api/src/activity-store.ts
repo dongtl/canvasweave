@@ -19,7 +19,7 @@ export async function loadActivityData(db:Db,taskId:string):Promise<ActivityData
   const assets:Asset[]=(await db.many(`SELECT body FROM ${db.table('media_workflow_assets')} WHERE task_id=?`,[taskId])).map(r=>JSON.parse(r.body));
   const records=await loadNodeRecords(db,task);
   const events:ConversationEvent[]=(await db.many(`SELECT body FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=? ORDER BY sequence`,[taskId])).map(r=>JSON.parse(r.body));
-  const reports=Object.fromEntries(goals.map(goal=>[goal.id,deriveDeliveryReport({task,goal,goals,runs,assets,records,semanticRevision:workspace.semanticRevision,sessions:(workspace.deliverySessions??[]).map(sessionView),
+  const reports=Object.fromEntries(goals.map(goal=>[goal.id,deriveDeliveryReport({task,goal,goals,runs,assets,records,captured,semanticRevision:workspace.semanticRevision,sessions:(workspace.deliverySessions??[]).map(sessionView),
     imageRequired:goalImageWorkRequired(task,goal,goals,runs,captured,workspace.events)})]));
   return {task,goals,currentGoalId:workspace.goal?.id,runs,assets,records,events,workspaceEvents:workspace.events,reports,closures:workspace.activityClosures,captured};
 }

@@ -158,6 +158,8 @@ export interface DeliverySession {
   reusedResults?:Array<Pick<DeliveryReview,'batchId'|'results'>>;
 }
 export interface DeliveryReport {
+  /** Read-only execution index for checking process requirements as well as images. */
+  executionEvidence?:Record<string,unknown>;
   goalId:string;acceptanceRevision:number|null;scopeHash:string;requirementsHash:string;status:DeliveryStatus;issues:DeliveryIssue[];
   items:DeliveryItem[];batches:DeliveryBatch[];requirements:Array<{messageId:string;text:string;contextRefs?:AssetRef[]}>;session?:DeliverySession;
   /** Audit fields returned only by an explicit goalId query. */
