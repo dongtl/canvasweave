@@ -184,14 +184,16 @@ test('model connection creation accepts the Agent Unicode boundaries and decline
   assert.equal((await app.inject('/api/model-settings')).statusCode,200);
 });
 
-test('model connection creation keeps existing shorthand endpoint text readable while rejecting a new shorthand endpoint',async t=>{
+test('model connection catalog keeps saved shorthand and internationalized endpoint text readable',async t=>{
   const {app,state}=await fixture(t);
-  const baseUrl='http://127.1:8080/v1';
-  state.catalog.profiles[0].baseUrl=baseUrl;
-  const settings=await app.inject('/api/model-settings');
-  assert.equal(settings.statusCode,200);
-  assert.equal(settings.json().catalog.profiles[0].baseUrl,baseUrl);
-  const registered=await app.inject({method:'POST',url:'/api/model-connections',payload:{...registration,baseUrl}});
+  const shorthand='http://127.1:8080/v1';
+  for(const baseUrl of [shorthand,'https://api.xn--158h.ws/v1','https://api.🚀.ws/v1']){
+    state.catalog.profiles[0].baseUrl=baseUrl;
+    const settings=await app.inject('/api/model-settings');
+    assert.equal(settings.statusCode,200);
+    assert.equal(settings.json().catalog.profiles[0].baseUrl,baseUrl);
+  }
+  const registered=await app.inject({method:'POST',url:'/api/model-connections',payload:{...registration,baseUrl:shorthand}});
   assert.equal(registered.statusCode,400);
   assert.equal(state.registrationCalls,0);
 });

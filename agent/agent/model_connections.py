@@ -29,6 +29,7 @@ REQUEST_FIELDS = {'requestId', 'label', 'provider', 'mode', 'baseUrl', 'apiKey',
 GATEWAY_FIELDS = {'type', 'version', 'singleSubmission'}
 MAX_LOCAL_CONNECTIONS = 100
 MAX_STORE_BYTES = 1024 * 1024
+FORBIDDEN_HOST_CHAR = re.compile(r'[\x00-\x20\x7f#%/:<>?@\[\\\]\^|]')
 
 
 def _text(value, maximum, *, no_space=False):
@@ -57,6 +58,35 @@ def _saved_ipv4_is_public(labels):
     return all(number <= 255 for number in numbers[:-1]) and numbers[-1] < 256 ** (5 - len(numbers))
 
 
+def _saved_domain_ascii(host):
+    # Browser URL processing uses non-STD3 UTS #46 mapping. Strict IDNA2008
+    # label validation also rejects browser-readable names such as emoji domains.
+    host = idna.uts46_remap(host, std3_rules=False, transitional=False)
+    labels = []
+    for label in host.split('.'):
+        encoded = label.startswith('xn--')
+        if encoded:
+            suffix = label[4:]
+            if not re.fullmatch(r'[a-z0-9-]+', suffix):
+                raise ValueError('Invalid connection URL')
+            name = suffix.encode('ascii').decode('punycode')
+            if (name.isascii() or '.' in name or name != idna.uts46_remap(name, std3_rules=False, transitional=False)
+                    or name.encode('punycode').decode('ascii') != suffix):
+                raise ValueError('Invalid connection URL')
+        else:
+            name = label
+        if FORBIDDEN_HOST_CHAR.search(name):
+            raise ValueError('Invalid connection URL')
+        if not name.isascii():
+            idna.check_initial_combiner(name)
+            idna.check_bidi(name)
+            if any(char in '\u200c\u200d' and not idna.valid_contextj(name, index) for index, char in enumerate(name)):
+                raise ValueError('Invalid connection URL')
+            label = 'xn--' + name.encode('punycode').decode('ascii')
+        labels.append(label)
+    return '.'.join(labels)
+
+
 def _registration_url(value, *, restoring):
     base = _http_url(_text(value, 2048, no_space=True), 'Model connection URL')
     parsed = urlsplit(base)
@@ -70,19 +100,20 @@ def _registration_url(value, *, restoring):
     else:
         if not re.fullmatch(r'[^:\[\]]+(?::[0-9]*)?', authority):
             raise ValueError('Invalid connection URL')
-        host = unquote(parsed.hostname, errors='strict') if restoring else parsed.hostname
-        ascii_host = host if host.isascii() else idna.encode(host, uts46=True).decode('ascii')
+        host = parsed.hostname
         if restoring:
             # Older saved URLs may contain safe host spellings we do not allow for new registrations.
-            valid_host = bool(ascii_host) and not re.search(r'[\x00-\x20\x7f#%/:<>?@\[\\\]\^|]', ascii_host)
+            ascii_host = _saved_domain_ascii(unquote(host, errors='strict'))
+            if not ascii_host:
+                raise ValueError('Invalid connection URL')
         else:
-            valid_host = bool(re.fullmatch(r'[a-zA-Z0-9_.-]+', ascii_host) and ascii_host.strip('.'))
-        if not valid_host:
-            raise ValueError('Invalid connection URL')
+            ascii_host = host if host.isascii() else idna.encode(host, uts46=True).decode('ascii')
+            if not re.fullmatch(r'[a-zA-Z0-9_.-]+', ascii_host) or not ascii_host.strip('.'):
+                raise ValueError('Invalid connection URL')
+            for label in ascii_host.split('.'):
+                if label.lower().startswith('xn--'):
+                    idna.decode(label)
         labels = ascii_host.removesuffix('.').split('.')
-        for label in labels:
-            if label.lower().startswith('xn--'):
-                idna.decode(label)
         # WHATWG treats a numeric final label as IPv4. New addresses need a dotted quad.
         if re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]*)', labels[-1], flags=re.IGNORECASE):
             if restoring:

@@ -215,7 +215,8 @@ class ModelConnectionTests(unittest.TestCase):
         storage.parent.mkdir()
         records = []
         for index, url in enumerate(('http://127.1:8080/v1', 'http://0x7f000001:8080/v1', 'http://0177.1:8080/v1',
-                                     'http://%31%32%37.1:8080/v1', 'https://e+xample.invalid/v1'), start=1):
+                                     'http://%31%32%37.1:8080/v1', 'https://e+xample.invalid/v1',
+                                     'https://api.xn--158h.ws/v1', 'https://api.\N{ROCKET}.ws/v1'), start=1):
             request = connection(requestId=f'old-register-{index}', baseUrl=url, chatApiFlavor='chat_completions', gateway={})
             del request['imageModel']
             records.append({'id': 'local-' + f'{index:032x}', 'request': request, 'imageCapabilities': None})
@@ -241,11 +242,12 @@ class ModelConnectionTests(unittest.TestCase):
             assert restarted.credential(connection_id, expected['connectionRevision']) == KEY
         assert storage.read_text(encoding='utf-8') == original
 
-    def test_restore_does_not_open_invalid_numeric_or_scoped_hosts(self):
+    def test_restore_does_not_open_invalid_numeric_scoped_or_punycode_hosts(self):
         _, settings, _ = self.registry
         storage = Path(settings.checkpoint_path).with_name('model-connections.local.json')
         storage.parent.mkdir()
-        for url in ('https://300.0.0.1/v1', 'http://256.1/v1', 'http://foo..1/v1', 'http://[fe80::1%25eth0]/v1'):
+        for url in ('https://300.0.0.1/v1', 'http://256.1/v1', 'http://foo..1/v1', 'http://[fe80::1%25eth0]/v1',
+                    'https://xn--invalid-/v1', 'https://xn--a/v1', 'https://xn--/v1'):
             with self.subTest(url=url):
                 request = connection(baseUrl=url, chatApiFlavor='chat_completions', gateway={})
                 del request['imageModel']
@@ -260,7 +262,8 @@ class ModelConnectionTests(unittest.TestCase):
         models, settings, _ = self.registry
         original = models.catalog()
         for index, url in enumerate(('https://300.0.0.1/v1', 'http://127.1:8080/v1', 'http://[fe80::1%25eth0]:8080/v1', 'https://provider.123/v1',
-                                     'https://[::1]extra/v1', 'https://xn--invalid-/v1')):
+                                     'https://[::1]extra/v1', 'https://xn--invalid-/v1',
+                                     'https://api.xn--158h.ws/v1', 'https://api.\N{ROCKET}.ws/v1')):
             with self.subTest(url=url):
                 with self.assertRaises(ModelConfigurationError) as caught:
                     models.register_connection(connection(requestId=f'bad-endpoint-{index}', baseUrl=url))
