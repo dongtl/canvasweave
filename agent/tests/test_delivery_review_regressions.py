@@ -66,7 +66,7 @@ class DeliveryRegressionTests(unittest.TestCase):
         self.assertEqual(outcomes, ['review', ('chat', 'not_checked')])
         self.assertEqual(result['status'], 'succeeded')
 
-    def test_failed_or_unknown_upstream_image_run_keeps_resume_review_only(self):
+    def test_failed_or_unknown_upstream_routes_to_diagnosis_instead_of_forced_delivery_review(self):
         from agent.runtime import AgentRuntime
         for status in ('failed', 'unknown'):
             with self.subTest(status=status):
@@ -81,7 +81,8 @@ class DeliveryRegressionTests(unittest.TestCase):
                     'task': {'graph': {'nodes': []}},
                     'runs': [{'id': 'gen', 'operation': 'execute', 'status': status, 'goalId': 'goal',
                               'imageNodeIds': ['removed-image']}],
-                    'nodeRuns': [{'id': 'upstream', 'runId': 'gen', 'nodeType': 'llm', 'status': status}],
+                    'nodeRuns': [{'id': 'upstream', 'runId': 'gen', 'nodeId':'text','nodeType': 'llm', 'status': status,
+                                  **({'failure':{'schemaVersion':1,'code':'INPUT_VALIDATION_FAILED','category':'input','phase':'validation','submission':'not_sent','recovery':'repair','message':'Invalid text input'}} if status=='failed' else {})}],
                 }
                 runtime.api.delivery_report.return_value = report
                 runtime._delivery_reviewer = Mock()
@@ -90,7 +91,9 @@ class DeliveryRegressionTests(unittest.TestCase):
                                  'run': {'id': 'resume', 'operation': 'resume', 'parentRunId': 'gen', 'goalId': 'goal',
                                          'resumeEventIds': ['event']}})
                 runtime._delivery_reviewer.assert_not_called()
-                self.assertEqual(runtime.chat.call_args.kwargs['delivery_report'], report)
+                self.assertNotIn('delivery_report',runtime.chat.call_args.kwargs)
+                self.assertIn('恢复观察',runtime.chat.call_args.args[1])
+                self.assertIn('"mode": "verify"' if status=='unknown' else '"mode": "repair"',runtime.chat.call_args.args[1])
 
     def test_normal_chat_ignores_outputs_finishing_in_an_unrelated_run(self):
         class API:

@@ -1,0 +1,174 @@
+import copy
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
+from langgraph.checkpoint.memory import MemorySaver
+
+from agent.execution_recovery import resume_context
+from agent.runtime_control import RunInterrupted
+from agent.delivery_review import AuthoritativeDeliveryMiddleware
+from agent.conversation import DeepConversation
+from test_tool_output_recovery import ScriptModel
+
+
+def state(status='failed', failure=None, kind='image.generate'):
+    child={'id':'child','operation':'execute','status':status,'goalId':'goal','parentRunId':'chat','imageNodeIds':['image']}
+    record={'id':'record','runId':'child','nodeId':'image','nodeType':kind,'status':status}
+    if failure:child['failure']=failure;record['failure']=failure
+    snap={'task':{'id':'task','revision':1,'graph':{'schemaVersion':2,'nodes':[],'edges':[]}},'runs':[child],'nodeRuns':[record]}
+    workspace={'goal':{'id':'goal','status':'active'},'events':[{'id':'event','runId':'child','type':'run.'+status}]}
+    run={'id':'resume','operation':'resume','goalId':'goal','parentRunId':'child','resumeEventIds':['event']}
+    return snap,workspace,run
+
+
+def failure(category='input', recovery='repair', submission='not_sent'):
+    return {'schemaVersion':1,'code':'INPUT_VALIDATION_FAILED','category':category,'phase':'validation',
+            'submission':submission,'recovery':recovery,'nodeId':'image','message':'Invalid input'}
+
+
+class ResumeContextTests(unittest.TestCase):
+    def test_known_preflight_failure_is_repair_and_keeps_successful_partial_work(self):
+        snap,workspace,run=state(failure=failure())
+        snap['nodeRuns'].append({'id':'ok','runId':'child','nodeId':'kept','nodeType':'text.template','status':'succeeded','outputs':{'text':'keep'}})
+        result=resume_context(snap,workspace,run)
+        self.assertEqual(result['mode'],'repair')
+        self.assertIn('kept',result['successfulNodeIds'])
+        self.assertEqual(result['failures'][0]['recovery'],'repair')
+
+    def test_local_errors_do_not_become_read_only_because_later_plan_contains_images(self):
+        result=resume_context(*state(kind='tool.json.parse'))
+        self.assertEqual(result['mode'],'repair')
+        self.assertEqual(result['unknownNodeIds'],[])
+
+    def test_uncertain_paid_outcome_is_verify_even_with_an_optimistic_failure(self):
+        snap,workspace,run=state(status='unknown',failure=failure())
+        snap['nodeRuns'][0]['outputs']={'images':[{'assetId':'partial'}]}
+        result=resume_context(snap,workspace,run)
+        self.assertEqual(result['mode'],'verify')
+        self.assertIn('image',result['unknownNodeIds'])
+
+    def test_explicit_review_and_pending_human_or_child_are_distinct(self):
+        snap,workspace,run=state(status='succeeded')
+        run['deliveryReview']={'mode':'full'}
+        self.assertEqual(resume_context(snap,workspace,run)['mode'],'review')
+        run.pop('deliveryReview');workspace['goal']['questions']=[{'id':'q','status':'open','text':'Choose required text'}]
+        self.assertTrue(resume_context(snap,workspace,run)['waitingUser'])
+        workspace['goal']['questions']=[]
+        snap['runs'].append({'id':'pending','operation':'delegate','goalId':'goal','status':'running'})
+        self.assertTrue(resume_context(snap,workspace,run)['pending'])
+
+    def test_unrelated_old_failures_do_not_hijack_a_successful_resume(self):
+        snap,workspace,run=state(status='succeeded')
+        snap['runs'].append({'id':'old','operation':'execute','goalId':'old-goal','status':'unknown'})
+        snap['nodeRuns'].append({'id':'old-record','runId':'old','nodeId':'old','nodeType':'image.generate','status':'unknown'})
+        self.assertEqual(resume_context(snap,workspace,run)['mode'],'continue')
+
+    def test_new_success_supersedes_a_known_failed_attempt_but_never_erases_unknown(self):
+        for previous in ('failed','unknown'):
+            snap,workspace,run=state(status=previous,failure=failure())
+            run.update(id='chat',operation='chat');run.pop('parentRunId')
+            snap['runs'].append({'id':'repaired','parentRunId':'chat','operation':'execute','goalId':'goal','status':'succeeded'})
+            snap['nodeRuns'].append({'id':'fixed','runId':'repaired','nodeId':'image','nodeType':'image.generate','status':'succeeded','outputs':{'images':[{'assetId':'new'}]}})
+            self.assertEqual(resume_context(snap,workspace,run)['mode'],'continue' if previous=='failed' else 'verify')
+
+    def test_stopped_or_replaced_goals_interrupt_instead_of_recovering(self):
+        for change in ({'status':'stopped'},{'id':'replacement'}):
+            snap,workspace,run=state();workspace['goal'].update(change)
+            with self.assertRaises(RunInterrupted):resume_context(snap,workspace,run)
+
+
+class NativeRecoveryTests(unittest.TestCase):
+    def test_unfinished_verification_uses_the_actual_sdk_jump_then_tools_then_verified_answer(self):
+        report={'status':'needs_adjustment','acceptanceRevision':1,'issues':[],'items':[]}
+        calls=[]
+        @tool
+        def correct_local_output() -> str:
+            """Correct and check a local output."""
+            calls.append('corrected');report['status']='ready';return 'Output verified'
+        model=ScriptModel(replies=[AIMessage(content='All done'),AIMessage(content='',tool_calls=[{'name':'correct_local_output','args':{},'id':'correct'}]),AIMessage(content='Corrected local output')])
+        answer=DeepConversation(model,MemorySaver()).respond('verification','run','Complete and verify',[],[],[correct_local_output],lambda _:None,lambda:None,delivery_report_context=lambda force=False:report,locale='en')
+        self.assertEqual(calls,['corrected'])
+        self.assertIn('Corrected local output',answer)
+        self.assertEqual(len(model._seen),3)
+        self.assertTrue(any(isinstance(m,HumanMessage) and 'not verified complete' in str(m.content) for m in model._seen[1]))
+
+    def test_automatic_resume_report_keeps_tools_and_explicit_review_stays_read_only(self):
+        from agent.runtime import AgentRuntime
+        for explicit in (False,True):
+            with self.subTest(explicit=explicit):
+                runtime=AgentRuntime.__new__(AgentRuntime)
+                runtime.api=SimpleNamespace(snapshot=lambda _: {'task':{'graph':{'schemaVersion':2},'messages':[]}},delivery_report=lambda *a:{},actions=lambda *a:None)
+                runtime._agent_inputs=lambda *a:({},{});runtime._emit_conversation_event=lambda *a:None
+                runtime._ensure_running=lambda *a:None
+                runtime._tools_v2=lambda *a,**kw:[SimpleNamespace(name=name) for name in ['run_nodes','delegate_task','patch_workflow','read_delivery_status','ask_user']]
+                report={'status':'not_checked','items':[]}
+                runtime._delivery_reviewer=lambda *a:SimpleNamespace(review=lambda *a,**kw:report)
+                captured=[];runtime.conversation=SimpleNamespace(respond=lambda *a,**kw:captured.append((a,kw)) or 'Diagnosis retained')
+                run={'id':'run','operation':'resume',**({'deliveryReview':{'mode':'full'}} if explicit else {})}
+                with patch('agent.runtime.build_authoritative_delivery_context',return_value=lambda *a:report),patch('agent.runtime.result_references',return_value=[]):
+                    runtime.chat('task','Continue','run',run=run,delivery_report=report)
+                tools=[t.name for t in captured[0][0][5]]
+                self.assertEqual(captured[0][1]['delivery_review_only'],explicit)
+                self.assertEqual('run_nodes' in tools,not explicit)
+                self.assertEqual('delegate_task' in tools,not explicit)
+
+    def test_known_tool_input_error_returns_to_the_real_sdk_loop_and_is_corrected(self):
+        calls=[]
+        @tool
+        def save_setting(value: int) -> str:
+            """Save a valid positive setting."""
+            if value<1:raise ValueError('Value must be positive')
+            calls.append(value);return 'saved'
+        model=ScriptModel(replies=[AIMessage(content='',tool_calls=[{'name':'save_setting','args':{'value':0},'id':'bad'}]),
+            AIMessage(content='',tool_calls=[{'name':'save_setting','args':{'value':2},'id':'good'}]),AIMessage(content='Corrected and verified')])
+        result=DeepConversation(model,MemorySaver()).respond('recover-tool','run','Save a positive value',[],[],[save_setting],lambda _:None,lambda:None)
+        self.assertEqual(calls,[2]);self.assertEqual(result,'Corrected and verified')
+        self.assertTrue(any(isinstance(m,ToolMessage) and m.status=='error' for m in model._seen[1]))
+
+    def test_cancellation_and_unknown_side_effect_errors_are_not_swallowed(self):
+        @tool
+        def interrupted() -> str:
+            """Observe cancellation."""
+            raise RunInterrupted('stopped')
+        model=ScriptModel(replies=[AIMessage(content='',tool_calls=[{'name':'interrupted','args':{},'id':'stop'}])])
+        with self.assertRaises(RunInterrupted):DeepConversation(model,MemorySaver()).respond('stop','run','Continue',[],[],[interrupted],lambda _:None,lambda:None)
+        from agent.image_model import UnknownSubmission
+        @tool
+        def uncertain() -> str:
+            """Observe an uncertain external result."""
+            raise UnknownSubmission('Check the receipt')
+        model=ScriptModel(replies=[AIMessage(content='',tool_calls=[{'name':'uncertain','args':{},'id':'unknown'}])])
+        with self.assertRaises(UnknownSubmission):DeepConversation(model,MemorySaver()).respond('uncertain','run','Continue',[],[],[uncertain],lambda _:None,lambda:None)
+
+    def test_unfinished_delivery_goes_back_to_model_without_disabling_repair(self):
+        report={'status':'needs_adjustment','acceptanceRevision':1,'issues':[{'code':'MISSING_OUTPUT','message':'Missing output'}],'items':[]}
+        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:report)
+        result=middleware.after_model({'messages':[AIMessage(content='Done')]},None)
+        self.assertEqual(result['jump_to'],'model')
+        self.assertTrue(any(isinstance(m,HumanMessage) for m in result['messages']))
+        for name in ('run_nodes','delegate_task','patch_workflow'):
+            request=SimpleNamespace(state={'messages':[]},tool_call={'name':name,'id':name,'args':{}})
+            self.assertEqual(middleware.wrap_tool_call(request,lambda _:ToolMessage(content='allowed',tool_call_id=name)).content,'allowed')
+
+    def test_question_and_diagnosis_are_not_replaced_by_generic_delivery_copy(self):
+        report={'status':'needs_adjustment','acceptanceRevision':1,'issues':[{'code':'MISSING_OUTPUT','message':'Missing output'}],'items':[]}
+        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:report,review_only=True)
+        answer='The font file is missing. Which of the uploaded fonts should I use?'
+        result=middleware.after_model({'messages':[AIMessage(content=answer)]},None)
+        self.assertIn(answer,result['messages'][0].content)
+
+    def test_same_unresolved_report_stops_with_truthful_explanation_instead_of_looping(self):
+        report={'status':'not_checked','acceptanceRevision':1,'issues':[],'items':[]}
+        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:report)
+        messages=[AIMessage(content='No progress')]
+        for _ in range(3):
+            result=middleware.after_model({'messages':messages},None)
+            messages.extend(result['messages']);messages.append(AIMessage(content='No progress'))
+        self.assertNotIn('jump_to',result)
+        self.assertIn('No progress',result['messages'][0].content)
+
+
+if __name__=='__main__':unittest.main()

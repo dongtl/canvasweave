@@ -27,6 +27,7 @@ from .v2 import V2Executor
 from .canvas_tools import build_canvas_tools
 from .conversation import DeepConversation
 from .delivery_review import build_authoritative_delivery_context, build_delivery_context, delivery_report_text, is_image_execution_resume
+from .execution_recovery import resume_context
 from .delivery_reviewer import DeliveryReviewer, delivery_execution_blocked
 from .tool_output_recovery import ModelOutputError
 from .runtime_control import RunInterrupted, current_run_id
@@ -684,9 +685,10 @@ class AgentRuntime:
                     task_id, run_id, 'user_review', review_mode=run['deliveryReview']['mode'])
             if authoritative:
                 inputs['delivery_report_context'] = build_authoritative_delivery_context(self.api, task_id, run)
-                inputs['delivery_review_only'] = delivery_report is not None
+                inputs['delivery_review_only'] = bool(run.get('deliveryReview'))
+                inputs['recovery_context'] = lambda: resume_context(self.api.snapshot(task_id),self.api.workspace(task_id),run)
                 if delivery_report is not None:
-                    message += '\n\n平台当前交付报告：\n' + delivery_report_text(delivery_report)
+                    message += '\n\n平台当前交付报告：\n' + delivery_report_text(delivery_report,run.get('locale'))
                 elif run.get('operation') == 'chat':
                     reviewer = self._delivery_reviewer(task_id, run_id)
                     request_review = lambda mode=None: reviewer.review(task_id, run_id, 'user_review', review_mode=mode)
@@ -763,11 +765,13 @@ class AgentRuntime:
                     delivery = {}
                     if run.get('operation') == 'resume':
                         message = ('这是已授权任务的结果接续通知。读取最新任务观察及专家结果，判断下一步；'
-                            '查看平台交付报告并汇报或完成必要步骤。若依赖仍未完成则等待，'
+                            '诊断具体失败，在原目标和约束内修正后校验并续跑，保留成功结果；完成后验证实际交付。若依赖仍未完成则等待，'
                             '若外部提交结果未知则核实，不自动重发；不得把排队当成目标完成。')
+                        snapshot, workspace = self.api.snapshot(task_id), self.api.workspace(task_id)
+                        recovery = resume_context(snapshot,workspace,run)
+                        message += '\n恢复观察（平台数据）：'+json.dumps(recovery,ensure_ascii=False,default=str)
                         if callable(getattr(self.api, 'delivery_report', None)):
-                            snapshot, workspace = self.api.snapshot(task_id), self.api.workspace(task_id)
-                            if is_image_execution_resume(snapshot, workspace, run):
+                            if recovery['mode']=='continue' and not recovery['pending'] and is_image_execution_resume(snapshot, workspace, run):
                                 report = build_authoritative_delivery_context(self.api, task_id, run)(True)
                                 if report is not None:
                                     issue_codes = {issue['code'] for issue in report['issues']}
@@ -775,7 +779,6 @@ class AgentRuntime:
                                             and 'DELIVERY_REQUIREMENTS_CHANGED' not in issue_codes):
                                         report = self._delivery_reviewer(task_id, run['id']).review(task_id, run['id'])
                                     delivery['delivery_report'] = report
-                                    message += ' 本轮汇报已有关联产物与验收状态，等待用户明确要求后再执行新图。'
                     self.chat(task_id, message, run['id'], payload.get('nodeIds'), run=run, **delivery)
                     event('run.finished', 'Versioned chat completed', operation='chat',
                           duration_ms=round((perf_counter()-started)*1000))

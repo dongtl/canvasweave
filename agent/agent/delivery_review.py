@@ -142,7 +142,7 @@ def build_authoritative_delivery_context(api, task_id, run):
     return context
 
 
-def delivery_report_text(report):
+def delivery_report_text(report, locale=None):
     status = report['status']
     headline = {
         'needs_plan': '交付准备尚未完成，已有产物仅作草稿。',
@@ -152,6 +152,13 @@ def delivery_report_text(report):
         'not_checked': '验收尚未完成，已有产物仅作未验收草稿。',
         'ready': '平台交付验收已通过。',
     }[status]
+    if locale=='en':
+        headline={'needs_plan':'The delivery plan is incomplete. Saved outputs remain drafts.',
+                  'waiting_run':'Work is queued or running. Outputs will be checked after execution.',
+                  'reviewing':'Generated outputs are being reviewed.',
+                  'needs_adjustment':'Acceptance checks have not passed. Saved outputs remain drafts.',
+                  'not_checked':'Acceptance checks are incomplete. Saved outputs remain unverified drafts.',
+                  'ready':'Platform delivery checks have passed.'}[status]
     findings = [issue['message'] for issue in report.get('issues', []) if issue.get('message')]
     for review in (report.get('session') or {}).get('reviews', []):
         for result in review['results']:
@@ -166,12 +173,16 @@ def delivery_report_text(report):
 
 class AuthoritativeDeliveryMiddleware(AgentMiddleware):
     _execution_tools = {'run_nodes', 'delegate_task', 'steer_agent_task', 'cancel_agent_task',
-                        'select_canvas_image', 'edit_canvas_image'}
+                        'select_canvas_image', 'edit_canvas_image', 'patch_workflow', 'bind_input', 'connect_ports'}
 
-    def __init__(self, context, review_only=False):
+    def __init__(self, context, review_only=False, recovery_context=None, emit=None, locale=None):
         self.context = context
         self.review_only = review_only
         self.delivery_scope = review_only
+        self.recovery_context = recovery_context
+        self.emit = emit
+        self.locale = locale
+        self.stalled = {}
 
     def wrap_tool_call(self, request, handler):
         call = request.tool_call
@@ -193,16 +204,44 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
             rejected_delivery = isinstance(result, ToolMessage) and 'DELIVERY_NOT_READY' in str(result.content)
             if report and (report['acceptanceRevision'] is not None or rejected_delivery or self.delivery_scope):
                 self.delivery_scope = True
-                self.review_only = self.review_only or report['status'] != 'ready'
         return result
 
+    @hook_config(can_jump_to=['model'])
     def after_model(self, state, runtime):
         message = state['messages'][-1]
         if not isinstance(message, AIMessage) or message.tool_calls or message.invalid_tool_calls:
             return None
         report = self.context(self.delivery_scope)
+        recovery = self.recovery_context() if self.recovery_context else {}
+        waiting = recovery.get('pending') or recovery.get('waitingUser') or (report or {}).get('status') in {'waiting_run','reviewing'}
+        unresolved = (report and report['status'] != 'ready') or recovery.get('failures')
+        if unresolved and not self.review_only and not waiting:
+            # A signature counts unchanged terminal attempts, not ordinary SDK
+            # steps. Reads, delegation and corrections keep their native loop.
+            def stable(value):
+                if isinstance(value,dict):
+                    return {key:stable(item) for key,item in value.items() if key not in
+                            {'createdAt','updatedAt','generatedAt','checkedAt','observedAt'}}
+                if isinstance(value,list):return [stable(item) for item in value]
+                return value
+            evidence={'report':stable(report),'failures':recovery.get('failures',[]),
+                      'successfulNodeIds':recovery.get('successfulNodeIds',[])}
+            signature=hashlib.sha256(json.dumps(evidence,sort_keys=True,default=str).encode()).hexdigest()
+            self.stalled[signature]=self.stalled.get(signature,0)+1
+            if self.stalled[signature]<3:
+                instruction=('The task is not verified complete. Diagnose the actual failure and use normal tools or specialists to correct the plan/inputs within the original user goal. Keep successful outputs; validate and continue only affected work. Verify uncertain submissions before any replay. If an essential decision or configuration is missing, save a specific question with ask_user; if work is pending, wait. Do not weaken acceptance criteria or claim completion.'
+                             if self.locale=='en' else '当前任务尚未验证完成。根据实际失败诊断原因，使用正常工具或专家，在原用户目标和约束内修正计划或输入；保留成功结果，校验后只续跑受影响步骤。提交结果未知时先核实，不重复收费执行。缺少必要决定或配置时用 ask_user 保存具体问题；仍有工作等待时等待。不得降低验收标准或声称完成。')
+                if self.emit:self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
+                return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
+            stopped=('Automatic recovery made no further progress. The task remains incomplete; saved results are preserved.' if self.locale=='en'
+                     else '自动恢复未取得新的进展，任务尚未完成；已保留现有结果。')
+            text=str(message.content)+'\n\n'+stopped
+            if report:text+='\n'+delivery_report_text(report,self.locale)
+            return {'messages':[message.model_copy(update={'content':text})]}
         if report:
-            return {'messages': [message.model_copy(update={'content': delivery_report_text(report)})]}
+            # Keep the actual explanation/question; attach authoritative status
+            # instead of replacing the user's only visible diagnosis.
+            return {'messages':[message.model_copy(update={'content':str(message.content)+'\n\n'+delivery_report_text(report,self.locale)})]}
         return None
 
 

@@ -8,7 +8,7 @@ import re
 import httpx
 
 from .diagnostics import safe_error
-from .image_model import UnknownSubmission
+from .image_model import UnknownSubmission, ImageRequestRejected
 from .runtime_control import RunInterrupted
 
 
@@ -23,9 +23,15 @@ def execution_failure(exc, *, phase, node=None, inputs=None, record=None, paid=F
                            isinstance(configuration_code, str) and
                            re.fullmatch(r'MODEL_[A-Z0-9_]{1,120}', configuration_code))
     uncertain = isinstance(exc, UnknownSubmission) or (paid and bool(record.get('outputs')))
-    if uncertain or submission in {'sent', 'unknown'}:
+    if uncertain or submission == 'unknown':
         category, recovery, code = 'submission_unknown', 'verify', 'EXECUTION_OUTCOME_UNCONFIRMED'
         submission = 'unknown' if uncertain or submission == 'unknown' else 'sent'
+    elif isinstance(exc, ImageRequestRejected):
+        category, code, submission = 'provider', 'PROVIDER_REQUEST_REJECTED', 'sent'
+        recovery = ('human' if exc.status_code in {401,403,429} or exc.param == 'model' or
+                    (exc.code or '').lower() in {'accountoverdue','invalidendpoint.closedendpoint','modelnotfound','modelnotopen'} else 'diagnose')
+    elif submission == 'sent':
+        category, recovery, code = 'submission_unknown', 'verify', 'EXECUTION_OUTCOME_UNCONFIRMED'
     elif paid and phase == 'execution' and submission != 'not_sent':
         category, recovery, code, submission = 'submission_unknown', 'verify', 'EXECUTION_OUTCOME_UNCONFIRMED', 'unknown'
     else:

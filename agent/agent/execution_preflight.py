@@ -26,6 +26,15 @@ def inspect_execution_inputs(snapshot, scope='all', node_id=None, image_model_na
     task=snapshot['task'];graph=task['graph'];result={'failures':[],'deferredNodeIds':[],'checkedNodeIds':[]}
     try:
         nodes,order,incoming=selected_order(graph,scope,node_id)
+        # A lost API/worker acknowledgement can precede the first NodeRun.
+        # Preserve that fence too, rather than treating an empty ledger as safe.
+        for previous in snapshot.get('runs',[]):
+            if previous.get('operation')!='execute' or previous.get('status')!='unknown':continue
+            try:_,attempted,_=selected_order(graph,previous.get('scope') or 'all',previous.get('nodeId'))
+            except ValueError:attempted=[]
+            uncertain=set(previous.get('imageNodeIds') or [])|{ident for ident in attempted if nodes[ident]['type'] in _PAID}
+            for ident in sorted(uncertain & set(order)):
+                result['failures'].append(execution_failure(RuntimeError('Execution acknowledgement is unknown; verify saved attempts and provider receipts first'),phase='execution',node=nodes[ident],paid=True))
         # An unresolved attempt remains a fence even if someone edits its inputs.
         for record in snapshot.get('nodeRuns',[]):
             if record.get('nodeId') in order and record.get('nodeType') in _PAID and record.get('status') in {'running','unknown'}:

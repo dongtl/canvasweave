@@ -1,5 +1,8 @@
 /** Known system-generated record messages; authored text is not translated. */
 export const enService:Record<string,string> = {
+  "输入或依赖校验未通过，本次未提交执行；助手可修正后继续。": "Input or dependency validation failed before execution. The assistant can correct it and continue.",
+  "已有执行结果需要核实，保留现有产物，暂不重复提交。": "An earlier result needs verification. Existing outputs are preserved; no duplicate submission was made.",
+  "正在诊断问题并检查下一步": "Diagnosing the issue and checking the next step",
   "{label} · {output} 第 {index} 张":"{label} · {output} #{index}",
   "整理回执暂未确认，正在核对最新的画布位置。": "Arrangement receipt is unconfirmed. Checking the latest canvas positions.",
   "已记录执行状态": "Execution status recorded",

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import httpx
 
 from agent.execution_failure import execution_failure
-from agent.image_model import UnknownSubmission
+from agent.image_model import UnknownSubmission, ImageRequestRejected
 from agent.models import ModelConfigurationError
 from agent.runtime_control import RunInterrupted
 from agent.v2 import V2Executor
@@ -13,6 +13,14 @@ from test_v2 import Business, node
 
 
 class ExecutionFailureTests(unittest.TestCase):
+    def test_definite_provider_rejection_is_diagnosable_but_not_an_unknown_submission(self):
+        result=execution_failure(ImageRequestRejected(400,'InvalidParameter','size'),phase='execution',paid=True,record={'modelReceipt':{'submission':'sent'}})
+        self.assertEqual(result['category'],'provider')
+        self.assertEqual(result['recovery'],'diagnose')
+        self.assertEqual(result['submission'],'sent')
+        result=execution_failure(ImageRequestRejected(403),phase='execution',paid=True,record={'modelReceipt':{'submission':'sent'}})
+        self.assertEqual(result['recovery'],'human')
+
     def test_typed_missing_model_configuration_requires_user_configuration_without_submission(self):
         result=execution_failure(ModelConfigurationError('Missing profile',code='MODEL_PROFILE_UNAVAILABLE'),phase='execution',paid=True)
         self.assertEqual(result['category'],'configuration')

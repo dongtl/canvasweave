@@ -6,6 +6,17 @@ from agent.runtime import AgentRuntime
 
 
 class ActivityEvidenceTests(unittest.TestCase):
+    def test_structured_input_diagnosis_has_known_submission_and_resolves_when_run_is_admitted(self):
+        import json
+        tracker=ToolEvidenceTracker();tracker.start({'id':'invalid','name':'run_nodes','args':{'scope':'all'}})
+        feedback={'submitted':False,'failures':[{'schemaVersion':1,'code':'INPUT_VALIDATION_FAILED','category':'input','phase':'validation','submission':'not_sent','recovery':'repair','message':'private input text'}]}
+        progress=tracker.finish('invalid','run_nodes',json.dumps(feedback),error=True)
+        self.assertEqual(progress['problem']['code'],'INPUT_VALIDATION_FAILED')
+        self.assertEqual(progress['problem']['submission'],'not_sent')
+        self.assertNotIn('private input text',str(progress))
+        tracker.start({'id':'corrected','name':'run_nodes','args':{'scope':'all'}})
+        self.assertEqual(tracker.finish('corrected','run_nodes','{"runId":"child","status":"queued"}')['resolvesToolCallIds'],['invalid'])
+
     def test_explicit_review_admission_runs_pinned_review_and_blocks_execution_in_summary(self):
         calls, responses = [], []
         runtime = AgentRuntime.__new__(AgentRuntime)

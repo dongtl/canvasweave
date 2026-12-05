@@ -1,6 +1,7 @@
 """Bounded execution facts for the activity UI, independent of model prose."""
 import hashlib
 import json
+import re
 
 _PREFLIGHT = {
     'ACCEPTANCE_REQUIRED': '执行前缺少本次任务的检查项，未提交生成请求。',
@@ -35,6 +36,13 @@ class ToolEvidenceTracker:
 
     def failed(self, call_id, name, text, receipt=None):
         scope = self.calls.get(call_id, ('', '0' * 64))[1]
+        failures=receipt.get('failures') if isinstance(receipt,dict) else None
+        if isinstance(failures,list) and failures and all(isinstance(row,dict) and row.get('schemaVersion')==1 and
+                re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}',str(row.get('code',''))) for row in failures):
+            known=receipt.get('submitted') is False and all(row.get('submission') in {'not_sent','local'} for row in failures)
+            if known and call_id:self.pending.setdefault(scope,[]).append(call_id)
+            return {'code':failures[0]['code'],'message':('输入或依赖校验未通过，本次未提交执行；助手可修正后继续。' if known
+                    else '已有执行结果需要核实，保留现有产物，暂不重复提交。'), 'submission':'not_sent' if known else 'unknown','scope':scope}
         code = 'TOOL_FAILED'
         if name == 'run_nodes':
             if isinstance(receipt, dict) and receipt.get('submitted') is False and receipt.get('code') in _PREFLIGHT:

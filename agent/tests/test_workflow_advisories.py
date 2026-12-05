@@ -20,7 +20,7 @@ class WorkflowAdvisoryTests(unittest.TestCase):
         before = copy.deepcopy(self.graph)
         class API:
             def snapshot(_self, _id):
-                return {'task': {'revision': 7, 'graph': self.graph}}
+                return {'task': {'id':'task','revision': 7, 'graph': self.graph}}
         tools = {tool.name: tool for tool in build_canvas_tools(API(), 'task', 'run', lambda _: None, lambda: None)}
         result = json.loads(tools['validate_workflow'].invoke({}))
         self.assertTrue(result['valid'])
@@ -34,7 +34,7 @@ class WorkflowAdvisoryTests(unittest.TestCase):
         self.assertEqual(manual_order, ['document', 'image'])
         class API:
             def snapshot(_self, _id):
-                return {'task': {'revision': 7, 'graph': self.graph}}
+                return {'task': {'id':'task','revision': 7, 'graph': self.graph}}
             def submit_run(_self, *_args):
                 self.fail('Agent must not submit the raw document as an image prompt')
         tools = {item.name: item for item in build_canvas_tools(API(), 'task', 'run', lambda _: None, lambda: None)}
@@ -50,7 +50,7 @@ class WorkflowAdvisoryTests(unittest.TestCase):
             'type': 'constant', 'content': '桌面上的红色水杯，柔和侧光，纯色背景'}
         class API:
             def snapshot(_self, _id):
-                return {'task': {'revision': 7, 'graph': self.graph}}
+                return {'task': {'id':'task','revision': 7, 'graph': self.graph}}
             def submit_run(_self, _task_id, payload):
                 return {'run': {'id': 'queued-image-run', 'status': 'queued'}}
         tools = {item.name: item for item in build_canvas_tools(API(), 'task', 'run', lambda _: None, lambda: None)}

@@ -63,6 +63,13 @@ class ExecutionPreflightTests(unittest.TestCase):
         result=inspect_execution_inputs(snap,image_model_name=MODEL)
         self.assertEqual(result['failures'][-1]['recovery'],'verify')
 
+    def test_lost_dispatch_acknowledgement_is_a_fence_even_without_node_records(self):
+        snap=snapshot(1)
+        snap['runs']=[{'id':'lost','operation':'execute','status':'unknown','scope':'all','imageNodeIds':['image']}]
+        result=inspect_execution_inputs(snap,image_model_name=MODEL)
+        self.assertTrue(result['failures'])
+        self.assertEqual(result['failures'][0]['recovery'],'verify')
+
     def test_run_tool_returns_a_native_tool_error_instead_of_admitting_invalid_work(self):
         snap=snapshot()
         class API:

@@ -15,7 +15,7 @@ from deepagents.backends.utils import create_file_data
 from deepagents.middleware.filesystem import FilesystemPermission
 from deepagents.middleware.skills import SkillsState
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ToolErrorMiddleware
 from langgraph.types import Overwrite
 from langgraph.checkpoint.base import empty_checkpoint
 from .model_context import ModelContextMiddleware
@@ -24,6 +24,7 @@ from .skill_audit import SkillReadAuditMiddleware
 from .tool_output_recovery import ToolOutputRecoveryMiddleware, ModelOutputError
 from .delivery_review import AuthoritativeDeliveryMiddleware, ImageDeliveryReviewMiddleware
 from .language import response_language_policy
+from .execution_recovery import recover_tool_error
 
 
 class FreshTaskMiddleware(AgentMiddleware):
@@ -78,7 +79,7 @@ SYSTEM_PROMPT = (
     '用 read_canvas_images 和 read_canvas_image_versions 只读查看现用图片和历史；展示的 Vn 是内容版本。'
     '用户要求换用上传图或已有图时，读取当前位置后用 select_canvas_image，无需生图。'
     '用户明确要求 AI 修改已有图时，用 edit_canvas_image 按指定底图提交候选，等用户明确选用后才切换。'
-    '查看、选用和生成候选均无需自动更新下游结果。失败时按回执查证，不自动重试。'
+    '查看、选用和生成候选均无需自动更新下游结果。失败时按具体输入、阶段和回执诊断；可修正错误在原授权内修改后校验、续跑。未知收费提交先核实，不盲目重发。'
     '建流时检查输入的实际含义：资料全文不等于画面提示词；要保留产品外观必须实际绑定原图。'
     '根据资料创作图片时，先按用户目标组织画面说明，可直接写常量、用文本模板或文本节点；不要默认把资料全文直连生图。'
     '资料是待分析输入，区分已证实事实和创作计划；先查看当前任务已有素材，不能把未识别的图片说成未上传。'
@@ -89,11 +90,11 @@ SYSTEM_PROMPT = (
     '复杂任务可使用 delegate_task 动态组建专家团队，独立分工可并行；简单问答直接处理。'
     '委派要给明确目标、资料引用与完成条件；专家是独立上下文，不知道隐含要求。'
     '委派和节点运行返回排队ID后可向用户简述进度并结束本轮，完成事件会自动恢复你；不要轮询空转。'
-    '每次恢复先看最新任务状态与团队交付；图片运行接续以 read_delivery_status 的当前平台结论汇报，未知收费结果先核实。'
+    '每次恢复先看最新任务状态、结构化失败与团队交付；使用现有工具或专家诊断、修正、续跑、验证。图片运行结合 read_delivery_status 的平台结论，不把验收当作全面只读限制。未知收费结果先核实。'
     '维护 update_task_goal 中的共同目标与计划；完成回复不等于用户目标完成。'
     '自动运行工作流的图片节点前用 update_task_goal 保存验收清单，保留用户原文与真实来源消息 ID。'
     'independent 项分别使用单图节点，batch 用于同一提示词和输入的多张图。多源输入用 collection 绑定实际常量和上游图。'
-    '以当前交付状态区分已生成、已验收、验收未通过和未检查；发现缺项时汇报草稿，等待用户明确要求后再付费返修。'
+    '以当前交付状态区分已生成、已验收、验收未通过和未检查；未通过不能声称完成。按原任务范围处理缺项，保留成功结果；用户只要求审阅、禁止再生成、或确需新的必要决定时才暂停。不得自行增加交付数量、降低标准、切换授权模型或删除素材来消除错误。'
     '只有当前用户明确要求检查已有图时调用 request_delivery_review；该工具只审阅。'
     '只有用户明确要求仅补查未检查项、且没有新增或含糊的验收要求时才传 mode="missing_only"；明确要求重审或要求变化时用完整审阅。'
     '需要执行的计划用稳定步骤id关联实际nodeIds；run_nodes可用step_id关联步骤。运行状态由平台记录决定。'
@@ -139,6 +140,7 @@ class DeepConversation:
                 skill_versions: dict | None = None, on_skill_read: Callable | None = None,
                 delivery_context: Callable | None = None,
                 delivery_report_context: Callable | None = None, delivery_review_only: bool = False,
+                recovery_context: Callable | None = None,
                 context_refs: list[dict] | None = None, canvas_context: list[dict] | None = None,
                 locale: str | None = None) -> str:
         """Feed the current user message once; import old API history only on first checkpoint."""
@@ -228,17 +230,19 @@ class DeepConversation:
         subagents = [{'name': 'general-purpose', 'description': '本轮短时只读分析；需要持续分工时主协调者使用 delegate_task。',
                       'system_prompt': '仅完成本次提供的只读分析，返回简洁结论和出处，不声称执行了生成或修改。' + instruction_text + language_policy,
                       'tools': reader_tools, 'skills': ['/active-skills/'],
-                      'middleware': [ToolOutputRecoveryMiddleware(emit), ModelContextMiddleware(self.model, backend, self.model_context, emit),
+                      'middleware': [ToolErrorMiddleware(on_error=recover_tool_error), ToolOutputRecoveryMiddleware(emit), ModelContextMiddleware(self.model, backend, self.model_context, emit),
                                      SkillReadAuditMiddleware(files, skill_versions, on_skill_read)]}]
         delivery_middleware = []
         if delivery_report_context:
-            delivery_middleware.append(AuthoritativeDeliveryMiddleware(delivery_report_context, delivery_review_only))
+            delivery_middleware.append(AuthoritativeDeliveryMiddleware(delivery_report_context, delivery_review_only, recovery_context, emit, locale))
+        elif recovery_context:
+            delivery_middleware.append(AuthoritativeDeliveryMiddleware(lambda force=False:None, recovery_context=recovery_context, emit=emit, locale=locale))
         elif delivery_context:
             delivery_middleware.append(ImageDeliveryReviewMiddleware(delivery_context, emit))
         agent = create_deep_agent(
             model=self.model, tools=tools, system_prompt=SYSTEM_PROMPT + '\n\n' + instruction_text + language_policy,
             backend=backend, skills=['/active-skills/'], subagents=subagents,
-            middleware=[ToolOutputRecoveryMiddleware(emit), ModelContextMiddleware(self.model, backend, self.model_context, emit),
+            middleware=[ToolErrorMiddleware(on_error=recover_tool_error), ToolOutputRecoveryMiddleware(emit), ModelContextMiddleware(self.model, backend, self.model_context, emit),
                         SkillReadAuditMiddleware(files, skill_versions, on_skill_read),
                         RefreshResourcesMiddleware(files), *([FreshTaskMiddleware(observe, run_id)] if observe else []),
                         *delivery_middleware],
