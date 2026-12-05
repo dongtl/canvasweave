@@ -7,7 +7,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID,createHash} from 'node:crypto';
 import {fontEnvironment} from './font-config.mjs';
-import {createApp} from '../../dist/app.js';
+import {createApp,createConfiguredApp} from '../../dist/app.js';
 
 export const root=fileURLToPath(new URL('../../../',import.meta.url));
 export const python=process.env.AGENT_PYTHON||join(root,'agent/.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
@@ -15,7 +15,7 @@ export const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export const digest=raw=>createHash('sha256').update(raw).digest('hex');
 const inherited=Object.fromEntries(['PATH','Path','SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','HOME'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
 
-export async function startCoreRuntime({name,real=false,modelUrl,workerEnabled=true,agentTimeoutMs=real?1200000:60000}={}) {
+export async function startCoreRuntime({name,real=false,modelUrl,workerEnabled=true,configuredModels=false,agentTimeoutMs=real?1200000:60000}={}) {
   const modelFile=real?resolve(process.env.REAL_MODELS_ENV_FILE??''):undefined;
   if(real) {assert(process.env.REAL_MODELS_ENV_FILE,'Real-provider tests require explicit REAL_MODELS_ENV_FILE');await access(modelFile);}
   else assert(modelUrl,'Offline tests require a loopback model guard');
@@ -66,7 +66,7 @@ export async function startCoreRuntime({name,real=false,modelUrl,workerEnabled=t
   async function start(){
     const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
     const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));agentUrl='http://127.0.0.1:'+port;
-    app=await createApp({databasePath:join(out,'business.sqlite'),storagePath:join(out,'files'),internalToken:token,
+    app=await (configuredModels?createConfiguredApp:createApp)({databasePath:join(out,'business.sqlite'),storagePath:join(out,'files'),internalToken:token,
       agentUrl,workerEnabled,workerPollIntervalMs:100,agentTimeoutMs});
     apiUrl=await app.listen({host:'127.0.0.1',port:0});await app.startWorker();
     child=spawn(python,['-m','uvicorn','agent.main:app','--host','127.0.0.1','--port',String(port),'--no-access-log'],{

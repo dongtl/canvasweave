@@ -84,4 +84,5 @@ desktop.ini
 !/test/integration/test-running-workbench.mjs
 !/test/integration/test-ux.mjs
 !/test/integration/test-image-gallery.mjs
+!/test/integration/test-creation-usability.mjs
 !/test/integration/test-web.mjs

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {registerCanvasRoutes} from './canvas-routes.js';
 import {notifyCancelledAttempt,registerWorkspaceRoutes} from './workspace-routes.js';
 import {registerPromptRoutes} from './prompt-routes.js';
@@ -232,19 +233,31 @@ export async function createApp(config: AppConfig = {}) {
   });
   app.post('/api/tasks', async req => {
     const input = body(req);
+    if(input.requestId!==undefined&&!nonempty(input.requestId,128))fail('INVALID_TASK','Creation request ID is invalid');
     if (!nonempty(input.requirement)) fail('INVALID_TASK', 'Requirement is required');
     if (input.title !== undefined && !nonempty(input.title, 300)) fail('INVALID_TASK', 'Title is invalid');
     if (input.outputMode !== undefined && !['series', 'grid'].includes(String(input.outputMode))) fail('INVALID_TASK', 'Output mode is invalid');
     if (input.count !== undefined && (!Number.isSafeInteger(input.count) || Number(input.count) < 1)) fail('INVALID_TASK', 'Count must be a positive integer');
     const time = now();
-    const task: Task = { id: uuid(), title: (input.title as string | undefined) ?? (input.requirement as string).slice(0, 60), requirement: input.requirement as string,
+    const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const creationSignature=input.requestId?digest([input.requestId,input.title??null,input.requirement,input.outputMode??null,input.count??null]):undefined;
+    const task: Task = { id: input.requestId?'creation-'+digest(input.requestId).slice(0,40):uuid(), ...(creationSignature?{creationSignature}:{}),title: (input.title as string | undefined) ?? (input.requirement as string).slice(0, 60), requirement: input.requirement as string,
       ...(input.outputMode!==undefined?{outputMode:input.outputMode as Task['outputMode']}:{}),...(input.count!==undefined?{count:input.count as number}:{}),
       revision: 0, graph: { schemaVersion: 2, nodes: [], edges: [] }, messages: [], createdAt: time, updatedAt: time };
-    await store.createTask(task);
+    const saved=await store.createTask(task);
     logger.info('task.created','任务已创建',{requestId:req.id,taskId:task.id});
-    return task;
+    return saved;
   });
   app.get<{ Params: { id: string } }>('/api/tasks/:id', async req => snapshot(req.params.id));
+  app.patch<{Params:{id:string}}>('/api/tasks/:id/name',async req=>{
+    const input=body(req);
+    if(!nonempty(input.title,300)||!Number.isSafeInteger(input.expectedRevision)||Number(input.expectedRevision)<0)fail('INVALID_TASK','A valid project name and revision are required');
+    const saved=await store.updateTask(req.params.id,Number(input.expectedRevision),task=>{
+      if(task.revision!==input.expectedRevision)fail('REVISION_CONFLICT','项目已更新，请读取最新名称后再保存',409);
+      return {...task,title:String(input.title).trim(),revision:task.revision+1,updatedAt:now()};
+    });
+    emit(saved.id,'task.updated',{revision:saved.revision});return saved;
+  });
   app.delete<{Params:{id:string}}>('/api/tasks/:id',async req=>{
     await store.deleteTask(req.params.id);
     emit(req.params.id,'task.deleted',{id:req.params.id});

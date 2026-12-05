@@ -29,7 +29,7 @@ try{
  });
  await page.goto(vite.resolvedUrls.local[0]);await page.getByRole('button',{name:'Model settings',exact:true}).first().click();
  const dialog=page.locator('dialog.model-settings');await dialog.locator('#model-main').waitFor();assert.equal(writes.length,0);
- await dialog.locator('#model-imageEdit').selectOption('');await dialog.locator('#model-imageEdit').evaluate(el=>window.__modelSelect=el);
+ await dialog.locator('.model-advanced summary').click();await dialog.locator('#model-imageEdit').selectOption('');await dialog.locator('#model-imageEdit').evaluate(el=>window.__modelSelect=el);
  await dialog.getByRole('combobox',{name:'Language',exact:true}).selectOption('zh-CN');assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');assert(await dialog.locator('#model-imageEdit').evaluate(el=>el===window.__modelSelect));checks.push('Language changes preserve draft and DOM controls');
  await dialog.getByRole('button',{name:'刷新目录与记录',exact:true}).click();await dialog.getByRole('button',{name:'保存模型选择',exact:true}).waitFor({state:'visible'});assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');
  const beforeSaveDefinitions=definitionReads;conflict=true;await dialog.getByRole('button',{name:'保存模型选择',exact:true}).click();await dialog.getByRole('button',{name:'已对照，保留我的选择'}).waitFor();assert.equal(await dialog.locator('#model-imageEdit').inputValue(),'');assert(await dialog.getByRole('button',{name:'保存模型选择',exact:true}).isDisabled());

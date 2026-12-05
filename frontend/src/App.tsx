@@ -1,3 +1,4 @@
+import {RecoveryBanner} from './RecoveryBanner';
 import {t as tr,getLocale,localizeDefinitions,translateSystemText} from './i18n';
 import {useLocale,LanguageSwitcher} from './i18n-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -29,6 +30,9 @@ import type { AgentWorkspace } from "./agent-collaboration";
 import { AgentTeam } from "./AgentTeam";
 import { AgentSettings } from "./AgentSettings";
 import { ModelSettings } from "./ModelSettings";
+import {StartCreation,type CreationDraft} from './StartCreation';
+import {creationAttempt,beginCreation,type CreationAttempt} from './creation-entry';
+import {creationGraph,restoreCreationGraph,arrangeCreationGraph} from './creation-presentation';
 import { friendlyRunError } from "./run-notice";
 import { Resources } from "./Resources";
 import { TaskActivities, CurrentActivitySummary, activityStatusLabels } from "./TaskActivities";
@@ -101,10 +105,10 @@ function projectViewFromUrl() {
 }
 function savedRailPreference() {
     try {
-        return localStorage.getItem("workbench:rail-collapsed") === "true";
+        return localStorage.getItem("workbench:rail-collapsed") !== "false";
     }
     catch {
-        return false;
+        return true;
     }
 }
 function canvasIntentKey(intent: CanvasIntent) {
@@ -128,6 +132,11 @@ function matchesLayoutResult(task: Task, pending: PendingLayout) {
 }
 export function App() {
     const [modelSettingsOpen,setModelSettingsOpen]=useState(false);
+    const [firstDraft,setFirstDraft]=useState<CreationDraft>({message:'',files:[]});
+    const [firstBusy,setFirstBusy]=useState(false),[firstError,setFirstError]=useState(''),[firstPhase,setFirstPhase]=useState('');
+    const firstAttempt=useRef<CreationAttempt>(),firstFlight=useRef(false),awaitingConnection=useRef(false);
+    const [rename,setRename]=useState<{id:string;title:string}|null>(null),[renameError,setRenameError]=useState(''),[renaming,setRenaming]=useState(false);
+    const renameFlight=useRef(false);
     const locale=useLocale();
     const [railCollapsed, setRailCollapsed] = useState(savedRailPreference);
     const [layoutUndo, setLayoutUndo] = useState<{
@@ -618,7 +627,7 @@ export function App() {
             }
             const geometry = pending || undo ? undefined : readCanvasGeometry.current?.();
             const change = pending?.change ?? (undo && undoChange ? undoChange
-                : layoutChange(before, arrangeCanvas(before, geometry?.measurements, geometry?.viewport)));
+                : layoutChange(before, relations||before.schemaVersion!==2?arrangeCanvas(before, geometry?.measurements, geometry?.viewport):arrangeCreationGraph(before,snap.canvasImages??[],geometry?.measurements,geometry?.viewport)));
             if (!change.positions.some(({ expectedPosition, position }) => expectedPosition.x !== position.x || expectedPosition.y !== position.y)) {
                 setFitRevision(value => value + 1);
                 return;
@@ -1060,6 +1069,43 @@ export function App() {
         if(mode==='operation'){setOperationImages({taskId:gallery.taskId,images:views.map(i=>({...i,current:{...i.current}}))});setDownstream(undefined);setAddOpen(true);setLayout(old=>window.innerWidth<780?'canvas':old==='chat'?'both':old);}
         else {editMessage({images:views,node:null,asset:null,picture:undefined});setLayout(window.innerWidth<780?'chat':'both');setTimeout(()=>requestInput.current?.focus(),0);}
     }
+    async function saveProjectName(){
+        if(!rename||renameFlight.current)return;const target=rename;
+        renameFlight.current=true;setRenaming(true);setRenameError('');
+        try{
+            await flushGraph(target.id);const latest=current.current;
+            if(latest?.task.id!==target.id)throw new Error(tr('项目已切换，请返回原项目后重试。'));
+            await api.rename(target.id,latest.task.revision,target.title.trim());
+            await refresh(target.id);await loadTasks();if(activeTask.current===target.id)setRename(null);
+        }catch(e){setRenameError((e as Error).message);}finally{renameFlight.current=false;setRenaming(false);}
+    }
+    async function startFirstCreation(manual=false) {
+        if(firstFlight.current)return;
+        firstFlight.current=true;setFirstBusy(true);setFirstError('');const entryEpoch=navigationEpoch.current;
+        try{
+            if(!manual&&firstDraft.message.trim()&&!firstAttempt.current){
+                const settings=await api.modelSettings();
+                const main=settings.catalog.profiles.find(p=>p.id===settings.bindings.main);
+                if(!main?.available||main.capabilities.tools!=='supported'){
+                    awaitingConnection.current=true;setModelSettingsOpen(true);setFirstError(tr('先连接对话模型，创作目标和素材会保留。'));return;
+                }
+            }
+            firstAttempt.current??=creationAttempt(crypto.randomUUID(),firstDraft.message,firstDraft.files,getLocale());
+            const attempt=firstAttempt.current;
+            if(manual)attempt.message='';
+            const id=await beginCreation(attempt,{
+                create:async body=>{setFirstPhase('正在建立项目…');return api.create(body);},
+                upload:async(id,file)=>{setFirstPhase('正在上传素材…');return (await api.upload(id,[file])).assets;},
+                chat:async(id,text,contextRefs,requestId)=>{setFirstPhase('正在提交创作要求…');return api.chat(id,text,[],{contextRefs,requestId});},
+            });
+            await loadTasks();
+            if(navigationEpoch.current!==entryEpoch)return;
+            await changeTask(id);
+            firstAttempt.current=undefined;setFirstDraft({message:'',files:[]});setFirstPhase('');
+            if(manual){setAddOpen(true);setLayout('canvas');}
+        }catch(e){setFirstError((e as Error).message);setFirstPhase('已确认的项目与上传记录会保留，可核对后继续。');}
+        finally{firstFlight.current=false;setFirstBusy(false);}
+    }
     async function send() {
         if (!taskId || !request.trim() || busy || switching)
             return;
@@ -1251,7 +1297,7 @@ export function App() {
     const viewingSlot = snapshot?.canvasImages?.find(view => view.id === viewer?.contentId);
     const staleImages = snapshot ? stalePictureLabels(message, snapshot) : [];
     const selectedPictures = staleImages.length ? [] : selectedImages(snapshot?.canvasImages ?? [], imageIds);
-    const displayGraph = graph && (relations ? graph : contentGraph(graph));
+    const displayGraph = graph && (relations ? graph : creationGraph(graph,snapshot?.canvasImages??[]));
     const galleryNode=gallery?.taskId===taskId?graph?.nodes.find(n=>n.id===gallery.nodeId):undefined;
     const galleryItems=useMemo(()=>{
         if(!galleryNode||!snapshot)return [];
@@ -1313,7 +1359,7 @@ export function App() {
           <span>
             <WorkflowIcon size={21}/>
           </span>
-          <strong>AI Media</strong>
+          <strong>CanvasWeave</strong>
         </div>
         {taskId && <div className="task-bar">
         <button className="back-to-tasks icon-button" disabled={busy || switching} onClick={() => void changeTask(null)} aria-label={tr("\u8FD4\u56DE\u9879\u76EE\u5217\u8868")} title={tr("\u4FDD\u5B58\u753B\u5E03\u5E76\u8FD4\u56DE\u9879\u76EE\u5217\u8868")}>
@@ -1332,13 +1378,14 @@ export function App() {
         </div>}
         {!taskId && <div className="home-context"><span>{tr("\u5DE5\u4F5C\u7A7A\u95F4")}</span><ChevronRight size={14}/><strong>{tr("\u9879\u76EE")}</strong></div>}
         {taskId && snapshot && projectView === "canvas" && <div className="layout-tabs" aria-label={tr("\u5DE5\u4F5C\u533A\u5E03\u5C40")}>{(["chat", "both", "canvas"] as const).map((value, index) => <button key={value} aria-pressed={layout === value} onClick={() => setLayout(value)}>{[tr("\u5BF9\u8BDD"), tr("\u53CC\u680F"), tr("\u753B\u5E03")][index]}</button>)}</div>}
+        {taskId&&snapshot?.task.graph.schemaVersion===2&&projectView==='canvas'&&<div className="workbench-mode-switch" aria-label={tr('创作与编排模式')}><button aria-pressed={!relations} onClick={()=>{setRelations(false);try{localStorage.setItem('canvas:relations:'+taskId,'false');}catch{}}}>{tr('创作')}</button><button aria-pressed={relations} onClick={()=>{setRelations(true);try{localStorage.setItem('canvas:relations:'+taskId,'true');}catch{}}}>{tr('高级编排')}</button></div>}
         <LanguageSwitcher/>
         {taskId ? <div className="task-actions">
           <button disabled={!snapshot || busy || switching} onClick={() => fileInput.current?.click()} aria-label={tr("\u4E0A\u4F20\u6750\u6599")} title={tr("\u4E0A\u4F20 PPTX\u3001DOCX\u3001PDF \u6216\u56FE\u7247")}>
             <Upload size={15}/>
             <span className="action-label">{tr("\u4E0A\u4F20\u7D20\u6750")}</span>
           </button>
-          <button className="primary" aria-label={tr("\u8FD0\u884C\u6D41\u7A0B")} disabled={!snapshot || busy || switching || Boolean(draft)} onClick={() => void perform(runWorkflow)}>
+          <button className={relations?"primary":"advanced-run-entry"} hidden={!relations&&snapshot?.task.graph.schemaVersion===2} aria-label={tr("\u8FD0\u884C\u6D41\u7A0B")} disabled={!snapshot || busy || switching || Boolean(draft)} onClick={() => void perform(runWorkflow)}>
             <Play size={15}/>
             <span className="action-label">{tr("\u8FD0\u884C\u6D41\u7A0B")}</span>
           </button>
@@ -1348,9 +1395,10 @@ export function App() {
           <details className="project-menu">
             <summary aria-label={tr("\u66F4\u591A\u9879\u76EE\u64CD\u4F5C")}><MoreHorizontal size={18}/></summary>
             <div>
+              <button disabled={!snapshot} onClick={()=>{if(snapshot){setRename({id:snapshot.task.id,title:snapshot.task.title});setRenameError('');}}}>{tr('重命名项目')}</button>
               <button onClick={() => setResourceOpen(true)}><Library size={16}/>{tr("\u8D44\u6E90\u5E93")}</button>
               <button onClick={()=>setModelSettingsOpen(true)}><Settings2 size={16}/>{tr('模型设置')}</button><button onClick={() => setAgentSettingsOpen(true)}><Settings2 size={16}/>{tr("Agent \u8BBE\u7F6E")}</button>
-              <button disabled={!snapshot || workflowSaving} onClick={() => void saveWorkflow()}><Save size={16}/>{workflowSaving ? tr("\u6B63\u5728\u4FDD\u5B58\u5DE5\u4F5C\u6D41\u2026") : tr("\u4FDD\u5B58\u5DE5\u4F5C\u6D41")}</button>
+              <button disabled={!snapshot || workflowSaving} onClick={() => void saveWorkflow()}><Save size={16}/>{workflowSaving ? tr("正在保存模板…") : tr("保存为模板")}</button>
               <button onClick={() => setCreateOpen(true)}><Plus size={16}/>{tr("\u65B0\u5EFA\u9879\u76EE")}</button>
             </div>
           </details>
@@ -1395,7 +1443,7 @@ export function App() {
           </button>
         </div>)}
       {notice && <div className="notice" role="status"><Upload size={17}/><span>{translateSystemText(notice)}</span><button onClick={() => setNotice("")} aria-label={tr("\u5173\u95ED\u4E0A\u4F20\u63D0\u793A")}><X size={15}/></button></div>}
-      {!taskId ? (<TaskList tasks={tasks} loading={tasksLoading} deletingIds={deletingTasks} onDelete={task => void deleteTask(task)} onOpen={id => void changeTask(id)} onCreate={() => setCreateOpen(true)} onRefresh={() => void loadTasks().catch(e => setError(e.message))}/>) : !snapshot ? (<main className="welcome">
+      {!taskId ? (<TaskList creation={<StartCreation draft={firstDraft} change={setFirstDraft} start={manual=>void startFirstCreation(manual)} models={()=>setModelSettingsOpen(true)} busy={firstBusy} pending={!!firstAttempt.current} error={firstError} phase={firstPhase}/>} tasks={tasks} loading={tasksLoading} deletingIds={deletingTasks} onDelete={task => void deleteTask(task)} onOpen={id => void changeTask(id)} onCreate={() => setCreateOpen(true)} onRefresh={() => void loadTasks().catch(e => setError(e.message))}/>) : !snapshot ? (<main className="welcome">
           <LoaderCircle className="spin"/>{tr("\u6B63\u5728\u52A0\u8F7D\u4EFB\u52A1\u2026")}</main>) : (<>
         <nav className="mobile-project-nav" aria-label={tr("\u9879\u76EE\u9875\u9762")}>
           {([["canvas", tr("\u5DE5\u4F5C\u53F0")], ["assets", tr("\u9879\u76EE\u7D20\u6750")], ["activities", tr("\u4EFB\u52A1\u8BB0\u5F55")]] as const).map(([value, label]) => <button key={value} aria-current={projectView === value ? "page" : undefined} onClick={() => value === "activities" ? void openActivities() : setProjectView(value)}>{label}</button>)}
@@ -1407,11 +1455,12 @@ export function App() {
                 setNotice(tr("\u539F\u64CD\u4F5C\u5DF2\u786E\u8BA4\u3002")); })}>{tr("\u4F7F\u7528\u539F\u8BF7\u6C42\u7F16\u53F7\u786E\u8BA4")}</button>
         </div>)}
         {projectView === "canvas" && currentActivity && <CurrentActivitySummary key={currentActivity.id} activity={currentActivity} onDetails={() => void openActivities(currentActivity.id)} onStop={() => stopActivityGoal(currentActivity.goalId)}/>}
+        {projectView==='canvas'&&currentActivity&&<RecoveryBanner activity={currentActivity} compact busy={busy} details={()=>void openActivities(currentActivity.id)} refresh={()=>void refresh()} proceed={()=>continueActivity(currentActivity)} models={()=>setModelSettingsOpen(true)} upload={()=>fileInput.current?.click()}/>}
         {projectView === "canvas" && activitySummaryError && <p className="activity-notice" role="status">{translateSystemText(activitySummaryError)}<button type="button" onClick={() => void openActivities()}>{tr("\u67E5\u770B\u4EFB\u52A1\u8BB0\u5F55")}</button></p>}
         {projectView === "activities" && <TaskActivities key={`${taskId}:${activityEntry}`} projectId={taskId} refreshKey={activityRefreshKey} busy={busy || switching} messages={snapshot.task.messages} onRefresh={() => refresh()} onView={id => { const asset = snapshot.assets.find(a => a.id === id); if (asset)
             setViewing(asset);
         else
-            setError(tr("\u8BE5\u7248\u672C\u6587\u4EF6\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u5386\u53F2\u8BB0\u5F55\u4ECD\u7136\u4FDD\u7559\u3002")); }} onLocate={activityCanvas} onContinue={continueActivity} reviewPending={activity => reviewPending(taskId, activity)} onReview={reviewActivity} onStop={stopActivityGoal} onLegacy={() => setProjectView("runs")}/>}
+            setError(tr("\u8BE5\u7248\u672C\u6587\u4EF6\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u5386\u53F2\u8BB0\u5F55\u4ECD\u7136\u4FDD\u7559\u3002")); }} onLocate={activityCanvas} onContinue={continueActivity} reviewPending={activity => reviewPending(taskId, activity)} onReview={reviewActivity} onStop={stopActivityGoal} onModels={()=>setModelSettingsOpen(true)} onUpload={()=>fileInput.current?.click()} onLegacy={() => setProjectView("runs")}/>}
         {projectView === "assets" && <ProjectAssets key={taskId} assets={snapshot.assets} graph={graph ?? snapshot.task.graph} busy={busy} onUpload={() => fileInput.current?.click()} onView={setViewing} onLocate={(nodeId, assetId) => { setProjectView("canvas"); setLayout(window.innerWidth < 780 ? "canvas" : "both"); focusOnCanvas({ nodeId, assetId, serial: ++serial.current }); }}/>}
         {projectView === "runs" && <ProjectRuns key={taskId} initialRunId={selectedRunId} runs={snapshot.runs} nodeRuns={snapshot.nodeRuns ?? []} assets={snapshot.assets} graph={graph ?? snapshot.task.graph} cancelling={cancelling} onCancel={id => void cancelRun(id)} onRefresh={() => refresh()} onInspect={editFailedNode} onView={setViewing} onLocate={nodeId => { setProjectView("canvas"); setLayout(window.innerWidth < 780 ? "canvas" : "both"); focusOnCanvas({ nodeId, serial: ++serial.current }); }}/>}
         <main className="workspace" hidden={projectView !== "canvas"}>
@@ -1555,19 +1604,19 @@ export function App() {
             {graph?.schemaVersion === 2 ? <CanvasActions key={"actions:" + taskId} openResult={canvasResult} snapshot={snapshot} selected={selectedPictures} clear={clearImageSelection} nodeCount={displayGraph?.nodes.length ?? 0} controls={canvasControls} multiple={multiImage} toggleMultiple={() => setMultiImage(v => !v)} relations={relations} toggleRelations={() => { const next = !relations; setRelations(next); try {
                 localStorage.setItem("canvas:relations:" + taskId, String(next));
             }
-            catch { /* Storage may be disabled. */ } }} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
+            catch { /* Storage may be disabled. */ } }} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} addAfter={image=>{const node=graph.nodes.find(n=>n.id===image.nodeId);if(node)addAfter(node);}} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
                 : <div className="canvas-heading"><strong>{tr("\u521B\u4F5C\u753B\u5E03")}</strong>{canvasControls}</div>}
-            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
+            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} presentation={relations?"advanced":"creative"} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
                     const image = snapshot.canvasImages?.find(item => item.id === id);
                     if (!image)
                         return;
-                    setFocus(null);
+                    setFocus(!multiImage&&!extend?{nodeId:image.nodeId,serial:++serial.current}:null);
                     setMessage(old => {
                         const multiple = multiImage || extend, picked = old.images.some(item => item.id === id);
                         const images = !multiple ? [image] : picked ? old.images.filter(item => item.id !== id) : [...old.images, image];
                         return { ...old, images, node: null, asset: null, picture: undefined };
                     });
-                }} clearImages={clearImageSelection} assets={snapshot.assets} focus={focus} onChange={visible => editGraph(relations ? visible : restoreContentGraph(graph, visible))} onEdit={setSettings} onCite={cite} onView={setViewing} onBrowseImages={browseImages} onAdd={addOperation} onAddAfter={addAfter} onUpload={() => fileInput.current?.click()} onDescribe={() => { setLayout(window.innerWidth < 780 ? "chat" : "both"); requestAnimationFrame(() => requestInput.current?.focus()); }} onDelete={ids => void perform(() => removeNodes(ids))} deleting={busy || switching} definitions={definitions} nodeRuns={snapshot.nodeRuns ?? []} runs={snapshot.runs} onRun={node => void perform(() => runNode(node.id))}/>)}
+                }} clearImages={clearImageSelection} assets={snapshot.assets} focus={focus} onChange={visible => editGraph(relations ? visible : restoreCreationGraph(graph, visible, displayGraph.nodes.map(n=>n.id)))} onEdit={setSettings} onCite={cite} onView={setViewing} onBrowseImages={browseImages} onAdd={addOperation} onAddAfter={addAfter} onUpload={() => fileInput.current?.click()} onDescribe={() => { setLayout(window.innerWidth < 780 ? "chat" : "both"); requestAnimationFrame(() => requestInput.current?.focus()); }} onDelete={ids => void perform(() => removeNodes(ids))} deleting={busy || switching} definitions={definitions} nodeRuns={snapshot.nodeRuns ?? []} runs={snapshot.runs} onRun={node => void perform(() => runNode(node.id))}/>)}
             <footer className="canvas-footer">
               <span>{tr("\u70B9\u9009\u56FE\u7247\u8FDB\u884C\u64CD\u4F5C\uFF0CShift \u53EF\u591A\u9009")}</span>
               <button type="button" onClick={() => setGuideOpen(true)}>{tr("\u753B\u5E03\u64CD\u4F5C\u5165\u95E8")}</button>
@@ -1677,6 +1726,7 @@ export function App() {
         </ol>
       </Modal>}
       {agentSettingsOpen && <AgentSettings close={() => setAgentSettingsOpen(false)}/>}
-      {modelSettingsOpen && <ModelSettings close={()=>setModelSettingsOpen(false)} onSaved={loadDefinitions}/>}
+      {rename&&rename.id===taskId&&<Modal title={tr('重命名项目')} close={()=>{if(!renaming)setRename(null);}}><form onSubmit={e=>{e.preventDefault();void saveProjectName();}}><label>{tr('项目名称')}<input autoFocus required maxLength={120} value={rename.title} disabled={renaming} onChange={e=>setRename({...rename,title:e.target.value})}/></label>{renameError&&<p role="alert" className="error">{renameError}</p>}<footer><button type="button" disabled={renaming} onClick={()=>setRename(null)}>{tr('取消')}</button><button className="primary" disabled={renaming||!rename.title.trim()}>{tr('保存')}</button></footer></form></Modal>}
+      {modelSettingsOpen && <ModelSettings close={()=>{setModelSettingsOpen(false);awaitingConnection.current=false;}} onSaved={loadDefinitions} onConnected={()=>{if(awaitingConnection.current){awaitingConnection.current=false;setModelSettingsOpen(false);void startFirstCreation();}}}/>}
     </div>);
 }

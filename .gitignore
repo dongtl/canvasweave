@@ -89,4 +89,5 @@ model-connections.local.json
 !/api/test/integration/test-recovery.mjs
 !/api/test/integration/test-ux.mjs
 !/api/test/integration/test-image-gallery.mjs
+!/api/test/integration/test-creation-usability.mjs
 !/api/test/integration/test-web.mjs

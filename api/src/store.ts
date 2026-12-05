@@ -528,9 +528,17 @@ export class Store {
     });
   }
   async createTask(task: Task) {
-    await this.db.transaction(async db=>{
+    return this.db.transaction(async db=>{
+      const existing=await db.one(`SELECT body,deleted_at FROM ${db.table('media_workflow_tasks')} WHERE id=?`,[task.id]);
+      if(existing){
+        const saved=JSON.parse(existing.body) as Task;
+        if(existing.deleted_at||!task.creationSignature||saved.creationSignature!==task.creationSignature)
+          throw new ApiError(409,'IDEMPOTENCY_CONFLICT','项目创建请求已使用，请核对原项目后继续。');
+        return saved;
+      }
       await db.exec(`INSERT INTO ${db.table('media_workflow_tasks')}(id,revision,body) VALUES(?,?,?)`,[task.id,task.revision,JSON.stringify(task)]);
       await projectTask(db,task,'created',now());
+      return task;
     });
   }
   private async assertAgentWriter(db:Db,taskId:string,writerId?:string) {

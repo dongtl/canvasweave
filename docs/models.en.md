@@ -2,7 +2,15 @@
 
 [中文](models.md) · [Configuration](configuration.en.md)
 
-CanvasWeave separates **connections**, **model profiles** and **purpose selection**. A connection contains a server-side credential reference and API address. A profile declares an exact model ID, API protocol and capabilities. The interface selects registered profile IDs; it never receives credential values or accepts a pasted key.
+CanvasWeave separates **connections**, **model profiles** and **purpose selection**. A connection holds server-side credentials and an API address. A profile declares an exact model ID, API protocol and capabilities. Purpose selection uses public profile IDs. Existing runs retain their submitted model snapshots.
+
+## Connect from the interface
+
+Open **Model settings → Add model connection** in the navigation or workspace menu. Enter the service type, URL, key and enabled chat or image model IDs, then choose **Save and use this connection**. Chat and image generation appear first; independent vision, editing and protocol options are under advanced settings. Declare capabilities and image-count limits from your provider's actual model specifications.
+
+Saving does not invoke a provider or run paid tests. The key is sent only in the current form submission to the local server, cleared from the form after registration, never written to browser local storage and never returned by the API. The Agent stores it in `model-connections.local.json` beside its checkpoint database, with one Agent process per store. This file and its temporary write files are ignored by Git. It contains plaintext credentials; protect machine access and backups accordingly.
+
+New connections are merged with administrator configuration without overwriting environment files, existing profiles or historical snapshots. Purpose selection uses version checks; compare the latest settings after a conflict. The environment and manifest configuration below remains supported.
 
 ## Choose a setup
 

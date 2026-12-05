@@ -1,3 +1,4 @@
+import {RecoveryBanner} from './RecoveryBanner';
 import {t as tr,getLocale,localizedRecord,translateSystemText} from './i18n';
 import {useLocale} from './i18n-react';
 import { useEffect, useId, useRef, useState } from "react";
@@ -69,6 +70,8 @@ interface Props {
     onReview(activity: ActivityDetail, mode: DeliveryReviewMode): Promise<string>;
     onStop(goalId?: string): Promise<void>;
     onLegacy(): void;
+    onModels?():void;
+    onUpload?():void;
 }
 export function TaskActivities(props: Props) {
     useLocale();
@@ -179,9 +182,10 @@ export function TaskActivities(props: Props) {
   </article>;
     }
     function issueCard(issue: ActivityIssue) {
+        const message=translateSystemText(issue.message);
         return <article className={`activity-issue ${issue.state}`} key={issue.id}>
     <header><strong>{issue.state === "resolved" ? tr("\u5DF2\u5904\u7406\u7684\u8FC7\u7A0B\u63D0\u793A") : issue.state === "unconfirmed" ? tr("\u5386\u53F2\u8BB0\u5F55\u4FE1\u606F\u4E0D\u8DB3") : tr("\u9700\u8981\u5904\u7406\u7684\u4E8B\u9879")}</strong><span>{formatTime(issue.createdAt)}</span></header>
-    <p>{translateSystemText(issue.message)}</p><small>{issue.phase === "review" ? tr("\u8FD9\u662F\u5DF2\u6709\u6210\u679C\u7684\u68C0\u67E5\u6216\u4EA4\u4ED8\u8BB0\u5F55\uFF0C\u8BF7\u7ED3\u5408\u5BF9\u5E94\u7248\u672C\u6838\u5BF9\u3002") : issue.submission === "not_sent" ? tr("\u672C\u6B21\u8BB0\u5F55\u53D1\u751F\u5728\u63D0\u4EA4\u4E4B\u524D\u3002") : issue.submission === "sent" ? tr("\u5DF2\u63D0\u4EA4\u8BF7\u6C42\uFF0C\u4FDD\u7559\u5BF9\u5E94\u8BB0\u5F55\u3002") : tr("\u73B0\u6709\u8BC1\u636E\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u63D0\u4EA4\u60C5\u51B5\u3002")}</small>
+    <p>{message.length>180?message.slice(0,180)+'…':message}</p>{message.length>180&&<details><summary>{tr('查看完整原因')}</summary><p>{message}</p></details>}<small>{issue.phase === "review" ? tr("\u8FD9\u662F\u5DF2\u6709\u6210\u679C\u7684\u68C0\u67E5\u6216\u4EA4\u4ED8\u8BB0\u5F55\uFF0C\u8BF7\u7ED3\u5408\u5BF9\u5E94\u7248\u672C\u6838\u5BF9\u3002") : issue.submission === "not_sent" ? tr("\u672C\u6B21\u8BB0\u5F55\u53D1\u751F\u5728\u63D0\u4EA4\u4E4B\u524D\u3002") : issue.submission === "sent" ? tr("\u5DF2\u63D0\u4EA4\u8BF7\u6C42\uFF0C\u4FDD\u7559\u5BF9\u5E94\u8BB0\u5F55\u3002") : tr("\u73B0\u6709\u8BC1\u636E\u65E0\u6CD5\u786E\u5B9A\u672C\u6B21\u63D0\u4EA4\u60C5\u51B5\u3002")}</small>
     {issue.resolution && <p className="issue-resolution">{translateSystemText(issue.resolution)}</p>}
     <div className="activity-actions">{issue.nodeId && <button type="button" onClick={() => props.onLocate(issue.nodeId!)}>{tr("\u5B9A\u4F4D\u76F8\u5173\u8282\u70B9")}</button>}<button type="button" onClick={() => setDiagnosticsOpen(true)}>{tr("\u67E5\u770B\u8BCA\u65AD\u8BB0\u5F55")}</button></div>
   </article>;
@@ -206,7 +210,8 @@ export function TaskActivities(props: Props) {
         {actionError && <p className="error" role="alert">{translateSystemText(actionError)}</p>}
         <header className="activity-page-heading"><div><h1>{active.title}</h1><p>{active.outputCount}{tr(" \u9879\u6210\u679C \u00B7 \u66F4\u65B0\u4E8E ")}{formatTime(active.updatedAt)}{detailLoading ? tr(" \u00B7 \u6B63\u5728\u66F4\u65B0") : ""}{active.continuedFromGoalId ? tr(" \u00B7 \u7EE7\u7EED\u81EA\u5386\u53F2\u4EFB\u52A1") : ""}</p></div><div className="activity-actions"><ActivityStatusBadge status={active.status}/><button type="button" className="primary" disabled={props.busy || (!active.canContinue && !active.canStop)} title={active.continueBlockedReason ? translateSystemText(active.continueBlockedReason) : undefined} onClick={() => props.onContinue(active, selected)}>{active.canContinue ? tr("\u7EE7\u7EED\u4FEE\u6539") : tr("\u8865\u5145\u8BF4\u660E")}</button>{selected?.nodeId && <button type="button" onClick={() => props.onLocate(selected.nodeId!, selected.assetId)}>{tr("\u5728\u753B\u5E03\u4E2D\u67E5\u770B")}</button>}</div></header>
         {!active.canContinue && !active.canStop && active.continueBlockedReason && <p className="activity-notice">{translateSystemText(active.continueBlockedReason)}{active.blockingActivityId && <button type="button" onClick={() => navigate({ id: active.blockingActivityId, tab: 'results' })}>{tr("\u67E5\u770B\u5F53\u524D\u4EFB\u52A1")}</button>}</p>}
-        <section className="activity-requirement"><small>{tr("\u4F60\u7684\u539F\u59CB\u8981\u6C42")}</small><p>{active.requirement}</p>{active.requirements.length > 1 && <details><summary>{tr("\u67E5\u770B\u8865\u5145\u8981\u6C42\u4E0E\u6765\u6E90")}</summary>{active.requirements.map(r => <p key={r.messageId}>{r.text}</p>)}</details>}</section>
+        <RecoveryBanner activity={active} busy={props.busy} details={()=>navigate({...location,tab:'issues'})} refresh={()=>{refresh();void props.onRefresh();}} proceed={()=>props.onContinue(active,selected)} models={props.onModels} upload={props.onUpload}/>
+        <details className="activity-requirement"><summary>{tr('你的原始要求')}</summary><small>{tr("\u4F60\u7684\u539F\u59CB\u8981\u6C42")}</small><p>{active.requirement}</p>{active.requirements.length > 1 && <details><summary>{tr("\u67E5\u770B\u8865\u5145\u8981\u6C42\u4E0E\u6765\u6E90")}</summary>{active.requirements.map(r => <p key={r.messageId}>{r.text}</p>)}</details>}</details>
         {active.currentInputsChanged && <p className="activity-notice">{tr("\u8FD9\u662F\u5DF2\u4FDD\u5B58\u7684\u5386\u53F2\u7ED3\u679C\u3002\u5F53\u524D\u753B\u5E03\u8F93\u5165\u5DF2\u6709\u53D8\u5316\uFF0C\u539F\u6709\u7248\u672C\u548C\u68C0\u67E5\u8BB0\u5F55\u4ECD\u7136\u4FDD\u7559\u3002")}</p>}
         {active.notices.map(notice => <p className="activity-notice" key={notice}>{translateSystemText(notice)}</p>)}
         {active.unresolvedSubmission && <p className="activity-warning" role="status">{tr("\u6709\u8BF7\u6C42\u7ED3\u679C\u5C1A\u672A\u6838\u5B9E\u3002\u8BF7\u5148\u68C0\u67E5\u5DF2\u6709\u4EA7\u7269\u4E0E\u8BF7\u6C42\u8BB0\u5F55\uFF0C\u518D\u51B3\u5B9A\u540E\u7EED\u5904\u7406\u3002")}</p>}

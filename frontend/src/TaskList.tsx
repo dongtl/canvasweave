@@ -1,9 +1,10 @@
 import {t as tr,getLocale} from './i18n';
 import {useLocale} from './i18n-react';
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ArrowRight, FileText, FolderOpen, Image as ImageIcon, LayoutGrid, List, LoaderCircle, Plus, RefreshCw, Search, Trash2, Workflow as WorkflowIcon, X } from "lucide-react";
 import type { Task } from "./generated/contracts";
 interface Props {
+    creation?: ReactNode;
     tasks: Task[];
     loading: boolean;
     onOpen(id: string): void;
@@ -23,7 +24,7 @@ function ProjectPreview({ task }: {
             : <WorkflowIcon size={24}/>}
   </span>;
 }
-export function TaskList({ tasks, loading, onOpen, onCreate, onRefresh, onDelete, deletingIds }: Props) {
+export function TaskList({ tasks, loading, onOpen, onCreate, onRefresh, onDelete, deletingIds, creation }: Props) {
     const locale=useLocale();
     const [query, setQuery] = useState("");
     const [sort, setSort] = useState("updated");
@@ -35,6 +36,7 @@ export function TaskList({ tasks, loading, onOpen, onCreate, onRefresh, onDelete
             : sort === "created" ? b.createdAt.localeCompare(a.createdAt) : b.updatedAt.localeCompare(a.updatedAt));
     }, [tasks, query, sort, locale]);
     return <main className="task-home" id="projects" aria-busy={loading}>
+    {creation}
     <header className="page-heading">
       <div><h1>{tr("\u9879\u76EE")}</h1><p>{tr("\u7BA1\u7406\u7D20\u6750\u3001\u5BF9\u8BDD\u548C\u5DE5\u4F5C\u6D41\uFF0C\u6BCF\u4E2A\u9879\u76EE\u72EC\u7ACB\u4FDD\u5B58\u3002")}</p></div>
       <button className="primary" onClick={onCreate}><Plus size={16}/>{tr("\u65B0\u5EFA\u9879\u76EE")}</button>

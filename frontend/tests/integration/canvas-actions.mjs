@@ -51,6 +51,8 @@ try{
       if(path==="/api/node-definitions")return fulfill(route,{definitions:defs});
       if(path.endsWith("/canvas-updates"))return fulfill(route,{plan:{scopeHash:"p",contentId:images[1].id,source:images[1].current,items:[{nodeId:"fusion",label:"融合结果",dependencies:[],nodeType:"image.generate",modelCalls:1,localTasks:0},{nodeId:"zip",label:"打包",dependencies:["fusion"],nodeType:"tool.export",modelCalls:0,localTasks:1}]}});
       if(path.endsWith("/conversation-events"))return fulfill(route,{events:[]});
+      if(path.endsWith('/activities'))return fulfill(route,{activities:[]});
+      if(path.includes('/activities/'))return fulfill(route,{id:path.split('/').at(-1),title:'Fixture activity',requirement:'TEST ONLY',status:'running',legacy:true,outputCount:images.length,pendingIssueCount:0,resolvedIssueCount:0,unresolvedSubmission:false,createdAt:now,updatedAt:now,canStop:true,canContinue:false,requirements:[],runs,stages:[],outputs:[],sources:[],issues:[],openQuestions:[],historyFrozen:false,currentInputsChanged:false,notices:[]});
       return route.fulfill({status:404,json:{}});
     }
     if(path.endsWith("/uploads")){const a=asset("uploaded","fixture-upload.png",undefined,"source");assets.push(a);task.revision++;return fulfill(route,{assets:[a],task});}
@@ -117,13 +119,14 @@ try{
   assert.equal(await dialog.getByText("后续修改的实时配置").count(),0);check("comparison uses original producing NodeRun prompt");await shot("desktop-compare");await button("保留为候选").click();await dialog.waitFor({state:"hidden"});assert.equal(images[1].current.assetId,"amber");
   await toolbar.getByRole("button",{name:/查看版本/}).click();await dialog.locator(".version-row").filter({hasText:"V4"}).click();await button("对比候选").click();await button("使用这个版本").click();await dialog.waitFor({state:"hidden"});assert.equal(images[1].current.assetId,"candidate");
   assert.equal(await page.locator('[data-node-id="hidden-edit"]').count(),0);
-  await toolbar.getByRole("button",{name:"查看处理关系"}).click();await page.locator('[data-node-id="hidden-edit"]').first().waitFor();await toolbar.getByRole("button",{name:"返回创作视图"}).click();
+  const beforeSources=commandLog.length;await toolbar.getByRole("button",{name:"查看处理关系"}).click();await dialog.getByRole('button',{name:'进入高级编排',exact:true}).waitFor();assert.equal(commandLog.length,beforeSources);await dialog.getByRole('button',{name:'进入高级编排',exact:true}).click();await page.locator('[data-node-id="hidden-edit"]').first().waitFor();
   const card=page.locator('.flow-node[data-node-id="source"]');
   await card.locator("summary").filter({hasText:"快速编辑"}).click();
   const savedGraph=page.waitForResponse(r=>r.url().endsWith("/graph")&&r.request().method()==="PATCH");
   await card.getByRole("textbox",{name:"节点名称",exact:true}).fill("已调整名称");
   await savedGraph;assert(graph.nodes.some(n=>n.id==="hidden-edit"));assert(graph.edges.some(e=>e.targetNodeID==="hidden-edit"));
   check("editing a visible card retains hidden candidate and edges");
+  await toolbar.getByRole("button",{name:"返回创作视图"}).click();
   check("historical base pinned, current preserved until use, candidate relation view toggles without graph writes");
   await toolbar.getByRole("button",{name:/更新后续结果/}).click();const boxes=dialog.getByRole("checkbox");await boxes.first().uncheck();assert.equal(await boxes.nth(1).isChecked(),false);await boxes.nth(1).check();assert.equal(await boxes.first().isChecked(),true);await shot("desktop-scope");
   await button("更新 2 项结果").click();await dialog.getByText("处理中",{exact:true}).waitFor();updateRun.status="failed";nodeRuns.push(...["fusion","zip"].map((nodeId,i)=>({id:nodeId,nodeId,runId:updateRun.id,taskId:id,status:i?"failed":"succeeded",startedAt:now,inputs:{}})));await button("重试失败项 (1)").waitFor();await shot("desktop-partial");await button("重试失败项 (1)").click();await button("返回画布").click();
@@ -155,6 +158,7 @@ try{
   await button("返回画布").click();await page.setViewportSize({width:1440,height:1000});await page.getByRole("button",{name:"双栏",exact:true}).click();
   task.messages.push({id:"old-result",role:"assistant",text:"历史结果定位",refs:[{assetId:"uploaded",nodeId:"source",version:2},{assetId:"candidate",nodeId:"hidden-edit",version:32}],createdAt:new Date().toISOString()});task.revision++;
   await page.getByRole("button",{name:/fixture-upload.png.*定位到画布/}).click();
+  await page.locator('.workbench-mode-switch').getByRole('button',{name:'高级编排',exact:true}).click();
   await page.locator('.flow-node[data-node-id="source"]').getByRole("button",{name:"修改图片",exact:true}).click();await dialog.locator('.region-surface img[src*="uploaded"]').waitFor();
   await dialog.getByLabel("修改说明",{exact:true}).fill("修改定位的历史图");await button("生成修改版").click();
   await dialog.getByText("生成修改候选",{exact:true}).waitFor();assert.equal(images[1].current.assetId,"candidate");await button("返回画布").click();

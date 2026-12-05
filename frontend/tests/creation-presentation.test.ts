@@ -1,0 +1,21 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+const p=await import('../src/creation-presentation.ts').catch(()=>({}));
+const node=(id,type='image.generate')=>({id,type,data:{label:id},position:{x:0,y:0}});
+const graph={schemaVersion:2,nodes:[node('input','input'),node('text','text.template'),node('work'),{...node('candidate','image.edit'),data:{label:'candidate',canvasRole:'candidate'}}],edges:[{sourceNodeID:'input',targetNodeID:'text'},{sourceNodeID:'text',targetNodeID:'work'},{sourceNodeID:'work',targetNodeID:'candidate'}]};
+const image={id:'slot',nodeId:'work',current:{origin:'generated'}};
+test('creation projection shows works without technical nodes or lines and never mutates the original',()=>{
+ assert.equal(typeof p.creationGraph,'function');const before=JSON.stringify(graph);
+ assert.deepEqual(p.creationGraph(graph,[image]).nodes.map(n=>n.id),['work']);
+ assert.deepEqual(p.creationGraph(graph,[image]).edges,[]);assert.equal(JSON.stringify(graph),before);
+});
+test('moving a creative card preserves all hidden nodes, inputs and port edges',()=>{
+ assert.equal(typeof p.restoreCreationGraph,'function');const visible={schemaVersion:2,nodes:[{...graph.nodes[2],position:{x:80,y:90},data:{label:'accidental serializer change'}}],edges:[]};
+ const merged=p.restoreCreationGraph(graph,visible,['work']);
+ assert.equal(merged.nodes.length,4);assert.deepEqual(merged.edges,graph.edges);assert.deepEqual(merged.nodes[2].position,{x:80,y:90});assert.equal(merged.nodes[2].data.label,'work');
+});
+test('preparation remains discoverable before any generated output, and removing a visible node keeps unrelated hidden nodes',()=>{
+ assert.equal(typeof p.creationGraph,'function');assert(p.creationGraph(graph,[]).nodes.some(n=>n.id==='input'));
+ const merged=p.restoreCreationGraph(graph,{schemaVersion:2,nodes:[],edges:[]},['work']);
+ assert.deepEqual(merged.nodes.map(n=>n.id),['input','text','candidate']);
+ assert.deepEqual(merged.edges,[graph.edges[0]]);
+});

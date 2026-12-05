@@ -3,13 +3,14 @@ import {enCanvas} from './locales/en-canvas.ts';
 import {enService} from './locales/en-service.ts';
 import {enModels} from './locales/en-models.ts';
 import {enGallery} from './locales/en-gallery.ts';
+import {enCreation} from './locales/en-creation.ts';
 import type {NodeDefinition} from './generated/contracts';
 
 export type Locale='zh-CN'|'en';
 export const LOCALE_KEY='canvasweave:locale';
 const listeners=new Set<()=>void>();
 let current:Locale='zh-CN';
-const english:Record<string,string>={...enCore,...enCanvas,...enService,...enModels,...enGallery};
+const english:Record<string,string>={...enCore,...enCanvas,...enService,...enModels,...enGallery,...enCreation};
 const reverseEnglish=new Map(Object.entries(english).map(([key,value])=>[value,key]));
 type StorageLike={getItem?(key:string):string|null;setItem(key:string,value:string):void};
 function browserStorage():StorageLike|undefined {try{return typeof window==='undefined'?undefined:window.localStorage;}catch{return undefined;}}
@@ -24,7 +25,7 @@ export function setLocale(locale:Locale,options:{persist?:boolean;storage?:Stora
   if(options.persist!==false)try{(options.storage??browserStorage())?.setItem(LOCALE_KEY,locale);}catch{/* Session language remains usable. */}
   if(typeof document!=='undefined'){
     document.documentElement.lang=locale;
-    document.title=locale==='en'?'AI Media · Workspace':'AI Media · 工作空间';
+    document.title=locale==='en'?'CanvasWeave · Workspace':'CanvasWeave · 工作空间';
   }
   if(locale!==current){current=locale;listeners.forEach(listener=>listener());}
 }

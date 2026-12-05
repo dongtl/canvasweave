@@ -12,7 +12,15 @@ The switch updates interface text without reloading the application or changing 
 
 ## Start with your goal
 
-Create a project and describe what you want. Upload images, PPTX, DOCX, or PDF files when relevant. Specify the subject, count, aspect ratio, required text, style, and what to preserve. You may ask to discuss or build the flow first, without running it.
+Describe your goal on the home page, optionally add multiple mixed PPTX, DOCX, PDF or image files, then choose **Start creating**. Naming is optional; rename the project later from its menu. Uploading files without a message saves them for your next conversation. If a chat model is missing, setup retains your goal and file selection. Specify the subject, count, aspect ratio, required text, style, and what to preserve. You may ask to discuss or build the flow first, without running it.
+
+If submission is interrupted, **Check and continue this creation** reuses this page's known project, upload receipts and conversation request ID. If you refresh, find the saved project in the project list before starting again.
+
+**Create** prioritizes works and pending images. Select an image to see its exact version and actions: replace, AI edit, compare, add a next step or update downstream results. **Advanced workflow** shows all nodes, links and parameters for the same project. Switching views does not execute anything.
+
+**View sources and relationships** opens read-only evidence for that image version. Current downstream links describe the current plan; actual reference use is established by execution evidence. Choose **Enter advanced workflow** to edit the full graph.
+
+Recovery cards distinguish automatic recovery, missing information, model configuration and uncertain outcomes. Follow their next action. **Verify original request** refreshes existing records without submitting a new image request. Details retain the failures and corrections.
 
 For example:
 
@@ -22,7 +30,7 @@ You decide the creative subject and style. A task without source materials can p
 
 ## Arrange the canvas and make room
 
-Use **Auto arrange** when cards overlap or a flow becomes long. Cards are positioned by their processing relationships; separate branches wrap to fit the current canvas width. Arrangement only moves cards and does not regenerate images.
+Use **Auto arrange** when cards overlap or a flow becomes long. Create view arranges visible works; Advanced workflow arranges the full graph by processing relationships. Separate branches wrap to fit the current canvas width. Arrangement only moves cards and does not regenerate images.
 
 You can undo the arrangement during the current page session. Later manual moves, additions, or deletions prevent an old undo from overwriting the newer layout. Refreshing preserves saved coordinates, while the undo action belongs to the current page session.
 

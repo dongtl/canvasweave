@@ -74,7 +74,7 @@ export interface ConversationEvent {
   resolutionScope?:string;
   readAssets?:Array<{assetId:string;version?:number|string;sha256?:string;kind:'image'|'document'}>;
 }
-export interface Task { imageSelections?:Record<string,CanvasImageSelection>; id: string; title: string; requirement: string; outputMode?: OutputMode; count?: number; revision: number; graph: Workflow; messages: Message[]; createdAt: string; updatedAt: string }
+export interface Task { creationSignature?:string; imageSelections?:Record<string,CanvasImageSelection>; id: string; title: string; requirement: string; outputMode?: OutputMode; count?: number; revision: number; graph: Workflow; messages: Message[]; createdAt: string; updatedAt: string }
 export interface Asset { id: string; taskId: string; kind: 'source' | 'extracted' | 'generated' | 'layout' | 'export'; filename: string; mimeType: string; url: string; nodeId?: string; version?: number; sourceId?: string; page?: number; metadata: Record<string, unknown>; createdAt: string }
 export interface Run { id: string; taskId: string; operation: 'chat' | 'delegate' | 'resume' | 'extract' | 'generate' | 'export' | 'execute'; scope?: 'node' | 'downstream' | 'all'; nodeId?: string; message?: string; status: 'queued' | 'running' | 'succeeded' | 'failed' | 'unknown' | 'interrupted'; error?: string; createdAt: string; updatedAt: string; inputRevision: number; inputAssets?: string[]; cancelRequestedAt?: string; parentRunId?: string; goalId?: string; agentTaskId?: string; resumeEventIds?: string[]; contextRefs?: AssetRef[]; canvasContext?: CanvasChatRef[]; planStepId?: string;
   /** Image nodes in the server-captured execute scope, including upstream dependencies. */

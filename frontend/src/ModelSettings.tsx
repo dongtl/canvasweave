@@ -5,16 +5,19 @@ import {Modal} from './dialogs';
 import {api,ApiError} from './api';
 import type {ModelCheck,ModelCheckRequest,ModelPurpose} from './generated/contracts';
 import {checkBudget,checkIdentity,initialModelState,modelChoices,modelPurposes,modelReducer,purposeLabels,sameBindings,selectionErrors} from './model-settings';
+import {ModelConnection} from './ModelConnection';
+import {connectionBindings,type ModelConnectionResult} from './model-connection';
 import './ModelSettings.css';
 const hints:Record<ModelPurpose,string>={main:'理解要求、规划步骤并调用工具',vision:'读取图片内容和核对结果；可独立于对话模型',imageGenerate:'从文字或参考图片生成新图片',imageEdit:'根据选中的图片和要求生成修改候选'};
 const capLabels:Record<ModelCheckRequest['capability'],string>={tools:'工具调用',vision:'图片理解',generate:'图片生成',references:'参考图输入',edit:'图片修改'};
 const roleForCap:Record<ModelCheckRequest['capability'],ModelPurpose>={tools:'main',vision:'vision',generate:'imageGenerate',references:'imageGenerate',edit:'imageEdit'};
 const statuses:Record<ModelCheck['status'],string>={running:'测试进行中',succeeded:'检查通过',failed:'检查未通过',unknown:'调用结果待核实'};
-export function ModelSettings({close,onSaved}:{close():void;onSaved?():void|Promise<void>}){
+export function ModelSettings({close,onSaved,onConnected}:{close():void;onSaved?():void|Promise<void>;onConnected?():void}){
  useLocale();
  const [state,dispatch]=useReducer(modelReducer,initialModelState),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
  const [profileId,setProfileId]=useState(''),[capability,setCapability]=useState<ModelCheckRequest['capability']>('tools');
  const [confirm,setConfirm]=useState(false),[leave,setLeave]=useState(false),[checks,setChecks]=useState<ModelCheck[]>([]);
+ const [connecting,setConnecting]=useState(false);
  const seq=useRef(0),alive=useRef(true),flight=useRef(false);
  async function reload(){const n=++seq.current;dispatch({type:'load',seq:n});setError('');
   try{const value=await api.modelSettings();if(alive.current&&seq.current===n){dispatch({type:'loaded',seq:n,value});setChecks(value.checks);}}
@@ -25,8 +28,20 @@ export function ModelSettings({close,onSaved}:{close():void;onSaved?():void|Prom
  const profile=base?.catalog.profiles.find(p=>p.id===profileId),budget=checkBudget(capability,true);
  const canCheck=!!profile&&modelChoices([profile],roleForCap[capability]).length>0&&(capability!=='references'||profile.capabilities.references==='supported');
  const requestClose=()=>{if(busy)return;if(dirty)setLeave(true);else close();};
+ async function applyConnection(result:ModelConnectionResult){
+  if(!base||!draft||state.conflict)throw new Error(tr('请先对照最新模型选择，再应用新连接。'));
+  const sent=connectionBindings(draft,result);
+  for(const purpose of modelPurposes)dispatch({type:'change',purpose,value:sent[purpose]});
+  try{
+   const latest=await api.modelSettings();
+   if(latest.version!==base.version)throw new Error(tr('请先对照最新模型选择，再应用新连接。'));
+   const value=await api.saveModelSettings(base.version,sent,latest.catalog.revision);
+   dispatch({type:'saved',sent,value});setConnecting(false);setNotice('已保存。新任务使用此选择，已有运行保留原模型。');
+   await onSaved?.();onConnected?.();
+  }catch(e){await reload();throw e;}
+ }
  async function save(){if(!base||!draft||flight.current)return;const sent={...draft};flight.current=true;setBusy(true);setError('');setNotice('');
-  try{const value=await api.saveModelSettings(base.version,sent,base.catalog.revision);if(alive.current){dispatch({type:'saved',sent,value});await onSaved?.();setNotice('已保存。新任务使用此选择，已有运行保留原模型。');}}
+  try{const value=await api.saveModelSettings(base.version,sent,base.catalog.revision);if(alive.current){dispatch({type:'saved',sent,value});await onSaved?.();onConnected?.();setNotice('已保存。新任务使用此选择，已有运行保留原模型。');}}
   catch(e){if(alive.current){setError((e as Error).message);if(e instanceof ApiError&&(e.code==='MODEL_SETTINGS_CONFLICT'||e.code==='MODEL_CATALOG_CHANGED'))await reload();}}
   finally{flight.current=false;if(alive.current)setBusy(false);}
  }
@@ -35,29 +50,34 @@ export function ModelSettings({close,onSaved}:{close():void;onSaved?():void|Prom
   catch(e){if(alive.current){setError((e as Error).message);setNotice('未自动重试。请刷新测试记录核实原请求，再决定是否重新测试。');}}
   finally{flight.current=false;if(alive.current)setBusy(false);}
  }
+ function renderPurpose(purpose:ModelPurpose){
+  if(!base||!draft)return null;
+  let id=draft[purpose];if(id==='follow_main')id=draft.main;if(id==='follow_image_generate')id=draft.imageGenerate;
+  const current=base.catalog.profiles.find(p=>p.id===id),choices=modelChoices(base.catalog.profiles,purpose);
+  return <section className="model-purpose" key={purpose}><label htmlFor={'model-'+purpose}>{tr(purposeLabels[purpose])}</label><p>{tr(hints[purpose])}</p>
+   <select id={'model-'+purpose} disabled={busy} value={draft[purpose]??''} onChange={e=>{dispatch({type:'change',purpose,value:e.target.value||null});setNotice('');}}>
+    <option value="">{tr('暂不使用')}</option>
+    {purpose==='vision'&&<option value="follow_main">{tr('跟随对话模型')}</option>}{purpose==='imageEdit'&&<option value="follow_image_generate">{tr('跟随图片生成模型')}</option>}
+    {draft[purpose]&&!['follow_main','follow_image_generate'].includes(draft[purpose]!)&&!choices.some(p=>p.id===draft[purpose])&&<option value={draft[purpose]!} disabled>{draft[purpose]} · {tr('不可用')}</option>}
+    {choices.map(p=><option value={p.id} key={p.id}>{p.label} · {p.provider}</option>)}
+   </select>
+   {errors[purpose]&&<small role="alert" className="model-error">{tr(errors[purpose]!)}</small>}
+   {current&&<><code>{current.model}</code><small>{current.mode==='gateway'?tr('经模型网关'):tr('直接连接')} · {tr('配置声明支持，需测试确认')}</small>
+    {Array.isArray(current.capabilities.supportedSizes)&&<small>{tr('支持尺寸')} · {(current.capabilities.supportedSizes as string[]).join(' / ')}</small>}
+    {typeof current.capabilities.maxReferenceImages==='number'&&<small>{tr('最多参考图：{count} 张',{count:current.capabilities.maxReferenceImages})}</small>}
+   </>}
+  </section>;
+ }
  return <Modal title={tr('模型设置')} close={requestClose} wide className="model-settings">
   <div className="model-settings-body">
    <p className="model-intro">{tr('为不同工作选择模型。上传、直接替换、排版与导出在本地完成。模型密钥由服务端管理。')}</p>
+   {base&&<div className="connection-actions"><button onClick={()=>setConnecting(v=>!v)} disabled={busy}>{tr(connecting?'收起连接表单':'添加模型连接')}</button><small>{tr('可直接在页面接入模型；已有配置继续保留。')}</small></div>}
+   {base&&connecting&&<ModelConnection onBusy={setBusy} apply={applyConnection} cancel={()=>setConnecting(false)}/>}
    {state.loading&&!base&&<p role="status">{tr('正在读取模型目录…')}</p>}
    {error&&<p role="alert" className="model-error">{translateSystemText(error)}</p>}{notice&&<p role="status" className="model-notice">{tr(notice)}</p>}
    {base&&draft&&<>
-    <div className="model-purpose-grid">{modelPurposes.map(purpose=>{
-     let id=draft[purpose];if(id==='follow_main')id=draft.main;if(id==='follow_image_generate')id=draft.imageGenerate;
-     const current=base.catalog.profiles.find(p=>p.id===id),choices=modelChoices(base.catalog.profiles,purpose);
-     return <section className="model-purpose" key={purpose}><label htmlFor={'model-'+purpose}>{tr(purposeLabels[purpose])}</label><p>{tr(hints[purpose])}</p>
-      <select id={'model-'+purpose} value={draft[purpose]??''} onChange={e=>{dispatch({type:'change',purpose,value:e.target.value||null});setNotice('');}}>
-       <option value="">{tr('暂不使用')}</option>
-       {purpose==='vision'&&<option value="follow_main">{tr('跟随对话模型')}</option>}{purpose==='imageEdit'&&<option value="follow_image_generate">{tr('跟随图片生成模型')}</option>}
-       {draft[purpose]&&!['follow_main','follow_image_generate'].includes(draft[purpose]!)&&!choices.some(p=>p.id===draft[purpose])&&<option value={draft[purpose]!} disabled>{draft[purpose]} · {tr('不可用')}</option>}
-       {choices.map(p=><option value={p.id} key={p.id}>{p.label} · {p.provider}</option>)}
-      </select>
-      {errors[purpose]&&<small role="alert" className="model-error">{tr(errors[purpose]!)}</small>}
-      {current&&<><code>{current.model}</code><small>{current.mode==='gateway'?tr('经模型网关'):tr('直接连接')} · {tr('配置声明支持，需测试确认')}</small>
-       {Array.isArray(current.capabilities.supportedSizes)&&<small>{tr('支持尺寸')} · {(current.capabilities.supportedSizes as string[]).join(' / ')}</small>}
-       {typeof current.capabilities.maxReferenceImages==='number'&&<small>{tr('最多参考图：{count} 张',{count:current.capabilities.maxReferenceImages})}</small>}
-      </>}
-     </section>;
-    })}</div>
+    <div className="model-purpose-grid">{(['main','imageGenerate'] as ModelPurpose[]).map(renderPurpose)}</div>
+    <details className="model-advanced" open={!!errors.vision||!!errors.imageEdit||undefined}><summary>{tr('高级：独立配置看图与图片修改')}</summary><p>{tr('默认可跟随主要模型；需要不同供应商或型号时再单独选择。')}</p><div className="model-purpose-grid">{(['vision','imageEdit'] as ModelPurpose[]).map(renderPurpose)}</div></details>
     {state.conflict&&<section className="model-conflict" role="alert"><strong>{tr('设置已在其他位置更新，你的选择已保留。')}</strong>
      <p>{tr('请对照最新设置，再确认是否用当前选择保存。')}</p><ul>{modelPurposes.filter(p=>draft[p]!==base.bindings[p]).map(p=><li key={p}>{tr(purposeLabels[p])} · {tr('最新')}：{base.bindings[p]??tr('暂不使用')} → {tr('你的选择')}：{draft[p]??tr('暂不使用')}</li>)}</ul>
      <button onClick={()=>dispatch({type:'acknowledge'})}>{tr('已对照，保留我的选择')}</button></section>}

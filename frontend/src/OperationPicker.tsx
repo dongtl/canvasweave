@@ -1,3 +1,4 @@
+import {imageChoiceLabel} from './image-choice-label';
 import { t as tr, getLocale, localizedRecord } from './i18n';
 import { useLocale } from './i18n-react';
 import { useRef, useState } from "react";
@@ -73,7 +74,8 @@ function Setup({option,back,...props}:Props & {option:Option; back():void}) {
     if(recipe.id==="fusion")n.data.config={...n.data.config,preserveReference:true};
     return n;});
   const [picked,setPicked]=useState<CanvasImageView[]>(()=>props.downstream?[]:recipe.max?props.selected.slice(0,recipe.max):props.selected);
-  const [choosing,setChoosing]=useState(!picked.length),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [choosing,setChoosing]=useState(!picked.length&&Boolean(recipe.min)),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [imageQuery,setImageQuery]=useState(''),[imageLimit,setImageLimit]=useState(24);
   const [ports,setPorts]=useState<SourcePorts>({});
   const fields = useRef<HTMLDivElement>(null);
   const field=recipe.field,advancedMode=recipe.id.startsWith("advanced/");
@@ -107,6 +109,7 @@ function Setup({option,back,...props}:Props & {option:Option; back():void}) {
   const primaryImages=images.filter(image=>image.nodeId===source?.id&&image.output===choice?.output&&(choice.mode==="item"?image.index===(itemIndex??(choice.count===1?0:-1)):choice.path.length>2?String(image.index)===choice.path[2]:true));
   const primaryIds=new Set(primaryImages.map(image=>image.id));
   const availableImages=automaticArray?images.filter(image=>!primaryIds.has(image.id)):images;
+  const filteredImages=availableImages.filter(img=>imageChoiceLabel(img,props.snapshot.assets).toLocaleLowerCase().includes(imageQuery.toLocaleLowerCase()));
   const associatedCount=automaticArray?(choice?.count??(primaryImages.length||undefined)):undefined;
   const referenceLimit=field&&typeof schema[field]?.maxItems==="number"?schema[field].maxItems as number:undefined;
   const tooMany=referenceLimit!==undefined&&associatedCount!==undefined&&associatedCount+picked.length>referenceLimit;
@@ -157,7 +160,7 @@ function Setup({option,back,...props}:Props & {option:Option; back():void}) {
   const configFields=Object.keys(definition.defaults.config??{}).filter(key=>schema[key]&&key!=="preserveReference");
   const normalized=normalizeSchema(definition.inputSchema);
   const formDefinition=props.downstream&&choice?{...definition,inputSchema:{...normalized,properties:Object.fromEntries(Object.entries(normalized.properties??{}).filter(([key])=>key!==choice.input)),required:normalized.required?.filter(key=>key!==choice.input)}}:definition;
-  return <Modal title={tr("添加{name}",{name:recipe.title})} close={props.close} wide className="operation-modal">
+  return <Modal title={recipe.title} close={props.close} wide className="operation-modal">
     <div className="operation-setup" ref={fields}><div>
     {props.downstream&&<section className="downstream-setup"><div className="downstream-banner"><GitBranch size={17}/><div><strong>{source?tr("接在「{name}」之后",{name:source.data.label}):tr("来源节点已移除")}</strong><small>{tr("前一步的输出会作为本操作输入，保存时自动连接。")}</small></div></div>
       {choices.length>1&&<label>{tr("使用前一步的哪个结果")}<select aria-label={tr("使用前一步的哪个结果")} required value={sourceChoice} onChange={e=>{setSourceChoice(e.target.value);setItemIndex(undefined);}}><option value="">{tr("请选择结果及用途")}</option>{choices.map(item=><option key={item.id} value={item.id} data-output={item.output} data-input={item.input}>{item.sourceLabel} → {item.targetLabel}</option>)}</select></label>}
@@ -171,10 +174,10 @@ function Setup({option,back,...props}:Props & {option:Option; back():void}) {
     </section>}
     {props.downstream&&primaryImages.length>0&&<details className="downstream-images"><summary>{tr("已关联结果中可预览的图片 · {count} 张",{count:primaryImages.length})}</summary><ol className="picked-images">{primaryImages.map(image=><li key={image.id}><img loading="lazy" src={fileUrl({id:image.current.assetId})} alt=""/><span>{tr("{name} · 第 {index} 张 · V{version}",{name:image.label,index:image.index+1,version:image.current.version})}</span></li>)}</ol></details>}
     {field&&(!automaticField||automaticArray&&availableImages.length>0)&&<section><div className="action-heading"><h3>{automaticArray?tr("补充其他图片（可选）"):tr("本次使用 {count} 张图片",{count:picked.length})}</h3><button onClick={()=>setChoosing(v=>!v)}>{choosing?tr("收起选择"):tr("重新选择")}</button></div>
-      <ol className="picked-images">{picked.map(img=><li key={img.id}><img src={fileUrl({id:img.current.assetId})} alt=""/><span>{img.label} · V{img.current.version}</span></li>)}</ol>
-      {choosing&&<div className="image-options">{availableImages.map(img=><button aria-pressed={picked.some(i=>i.id===img.id)} key={img.id} onClick={()=>toggle(img)}><img src={fileUrl({id:img.current.assetId})} alt=""/>{img.label} · V{img.current.version}{picked.some(i=>i.id===img.id)&&<Check size={13}/>}</button>)}{!availableImages.length&&<p>{tr("暂无画布图片。请先上传图片或运行图片操作。")}</p>}</div>}
+      <ol className="picked-images">{picked.map(img=><li key={img.id}><img src={fileUrl({id:img.current.assetId})} alt=""/><span>{imageChoiceLabel(img,props.snapshot.assets)}</span></li>)}</ol>
+      {choosing&&<><input type="search" value={imageQuery} aria-label={tr('搜索图片名称或出处')} placeholder={tr('搜索图片名称或出处')} onChange={e=>{setImageQuery(e.target.value);setImageLimit(24);}}/><div className="image-options">{filteredImages.slice(0,imageLimit).map(img=><button aria-pressed={picked.some(i=>i.id===img.id)} key={img.id} onClick={()=>toggle(img)}><img loading="lazy" src={fileUrl({id:img.current.assetId})} alt=""/>{imageChoiceLabel(img,props.snapshot.assets)}{picked.some(i=>i.id===img.id)&&<Check size={13}/>}</button>)}{!availableImages.length&&<p>{tr("暂无画布图片。请先上传图片或运行图片操作。")}</p>}</div>{filteredImages.length>imageLimit&&<button onClick={()=>setImageLimit(n=>n+24)}>{tr('显示更多图片')}</button>}</>}
     </section>}
-    {advancedMode&&preview.length>0&&<section><h3>{tr("本次引用的图片")}</h3><ol className="picked-images">{preview.map(img=><li key={img.id}><img src={fileUrl({id:img.current.assetId})} alt=""/><span>{img.label} · V{img.current.version}</span></li>)}</ol></section>}
+    {advancedMode&&preview.length>0&&<section><h3>{tr("本次引用的图片")}</h3><ol className="picked-images">{preview.map(img=><li key={img.id}><img src={fileUrl({id:img.current.assetId})} alt=""/><span>{imageChoiceLabel(img,props.snapshot.assets)}</span></li>)}</ol></section>}
     {stale&&<p role="alert">{tr("预览的图片版本已变化。")}<button onClick={refreshPreview}>{tr("查看当前版本")}</button></p>}
     {textFields.filter(key=>!props.downstream||choice?.binding!=="inputsValues"||choice.input!==key).map(key=><label key={key}>{textLabel(key)}<textarea aria-label={textLabel(key)} rows={key==="prompt"?3:2} value={String(node.data.inputsValues?.[key]?.content??"")} onChange={e=>input(key,e.target.value)}/></label>)}
     {props.downstream&&allowsExtra&&<label>{tr("补充要求（可选）")}<textarea rows={3} value={extraText} onChange={e=>setExtraText(e.target.value)} placeholder={tr("会接在前一步的文本之后，保留来源关联")}/></label>}

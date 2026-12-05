@@ -122,6 +122,7 @@ export type CanvasReceipt = {
 export type CanvasSubmit = (intent: CanvasIntent, revision: number, validate?: (snapshot: Snapshot) => void) => Promise<CanvasReceipt>;
 export const api = {
     modelSettings: () => request<import('./generated/contracts').ModelSettings>('/api/model-settings'),
+    createModelConnection: (input:import('./model-connection').ModelConnectionInput) => request<import('./model-connection').ModelConnectionResult>('/api/model-connections',{method:'POST',body:JSON.stringify(input)}),
     saveModelSettings: (expectedVersion:number,bindings:import('./generated/contracts').ModelBindings,catalogRevision:string) => request<import('./generated/contracts').ModelSettings>('/api/model-settings',{method:'PATCH',body:JSON.stringify({expectedVersion,bindings,catalogRevision})}),
     checkModel: (body:import('./generated/contracts').ModelCheckRequest) => request<import('./generated/contracts').ModelCheck>('/api/model-checks',{method:'POST',body:JSON.stringify(body)}),
     canvasPlan: (id: string, contentId: string) => request<{
@@ -180,12 +181,14 @@ export const api = {
         id: string;
     }>(`/api/tasks/${encodeURIComponent(id)}`, { method: "DELETE" }),
     create: (body: {
+        requestId?: string;
         title?: string;
         requirement: string;
         outputMode?: "series" | "grid";
         count?: number;
     }) => request<Task>("/api/tasks", { method: "POST", body: JSON.stringify(body) }),
     snapshot: (id: string) => request<Snapshot>(`/api/tasks/${id}`),
+    rename: (id:string,expectedRevision:number,title:string) => request<Task>(`/api/tasks/${encodeURIComponent(id)}/name`,{method:'PATCH',body:JSON.stringify({expectedRevision,title})}),
     conversationEvents: (id: string, afterSequence = 0) => request<{
         events: ConversationEvent[];
     }>(`/api/tasks/${encodeURIComponent(id)}/conversation-events?afterSequence=${afterSequence}&limit=500`),

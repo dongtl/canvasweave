@@ -77,6 +77,8 @@ interface Props {
   taskId: string;
   visible: boolean;
   graph: Workflow;
+  presentation?: 'creative'|'advanced';
+  onShowRun?(id:string):void;
   geometryRef: MutableRefObject<(() => CanvasGeometry) | null>;
   fitRevision: number;
   arranging: boolean;
@@ -116,6 +118,7 @@ function NodeForm() {
       item.version === (value?.definitionVersion ?? 1)
   );
   if (!value) return null;
+  if(business.presentation==='creative')return null;
   const variables = upstreamOutputs(
     business.graph,
     node.id,
@@ -369,7 +372,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
             {execution.historical ? lastRun?.status === "failed" ? tr(" · 上次失败可查看") : tr(" · 上次执行记录可查看") : lastRun?.error ? ` · ${friendlyRunError(lastRun.error, lastRun.status)}` : tr(" · 查看输入 / 输出")}
           </button>
         )}
-        {definition?.ports?.length ? (
+        {business.presentation!=='creative'&&definition?.ports?.length ? (
           <div className="branch-ports">
             {definition.ports.map((port) => (
               <div key={port.id}>
@@ -391,7 +394,12 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
           {business.graph.schemaVersion===2&&<button className="node-add-after" disabled={business.deleting} onClick={stop(()=>business.onAddAfter(value))} aria-label={tr("在{name}后添加一步",{name:value.data.label})}><Plus size={13}/>{tr("在后面添加一步")}</button>}
           <button onClick={stop(() => business.onCite(value,focusedAsset && isImage ? target : undefined))}>
              {tr("引用到对话")} </button>
-          <button onClick={stop(() => business.onEdit(value))}>
+          {business.presentation==='creative'?<details className="node-more" onClick={e=>e.stopPropagation()}><summary>{tr('更多')}</summary><div>
+            <button onClick={stop(()=>business.onEdit(value))}>{tr('高级参数')}</button>
+            {lastRun&&<button onClick={stop(()=>business.onShowRun?.(lastRun.runId))}>{tr('查看处理记录')}</button>}
+            <button disabled={business.deleting||!execution.canRun} onClick={stop(()=>business.onRun(value))}>{tr('运行此步')}</button>
+            <button disabled={business.deleting} onClick={stop(()=>business.onDelete([value.id]))}>{tr('删除此步')}</button>
+          </div></details>:<><button onClick={stop(() => business.onEdit(value))}>
             <Settings2 size={13} />
              {tr("设置")} </button>
           <button disabled={business.deleting || !execution.canRun} onClick={stop(() => business.onRun(value))} aria-label={lastRun?.status === "failed" ? tr("重新运行节点：{name}",{name:value.data.label}) : tr("运行节点：{name}",{name:value.data.label})} title={!execution.canRun ? execution.pending ? tr("该节点已有排队或运行中的任务") : tr("已有结果尚未确认，请先核实") : tr("仅运行此节点，复用有效上游结果")}>
@@ -399,7 +407,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
             {lastRun?.status === "failed" ? tr("重跑此节点") : tr("运行")}
           </button>
           <button disabled={business.deleting} onClick={stop(() => business.onDelete([value.id]))} aria-label={tr("删除节点：{name}",{name:value.data.label})} title={tr("删除节点")}>
-            <Trash2 size={13} />{tr("删除")} </button>
+            <Trash2 size={13} />{tr("删除")} </button></>}
         </footer>
       </article>
     </WorkflowNodeRenderer>
@@ -607,7 +615,7 @@ export function FlowCanvas(props: Props) {
 
   return (
     <Business.Provider value={props}>
-      <div ref={editor} className="canvas-editor" data-testid="flowgram-canvas" data-arranging={props.arranging} onClick={e=>{const target=e.target as Element;if(!target.closest(".business-node,.flow-node,button,input,textarea,select,[data-node-id]"))props.clearImages();}}>
+      <div ref={editor} className={`canvas-editor ${props.presentation==='creative'?'creative-canvas':''}`} data-testid="flowgram-canvas" data-arranging={props.arranging} onClick={e=>{const target=e.target as Element;if(!target.closest(".business-node,.flow-node,button,input,textarea,select,[data-node-id]"))props.clearImages();}}>
         <FreeLayoutEditorProvider key={registryKey} {...options}>
           <EditorRenderer className="flowgram-renderer" />
           <CanvasTools onDelete={() => props.onDelete(selectedIds)} selectedCount={selectedIds.length} deleting={props.deleting || props.arranging} />
