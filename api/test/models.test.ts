@@ -68,10 +68,14 @@ async function fixture(t:test.TestContext){
     if(req.url==='/v1/models/connections'){
       state.registrationCalls++;
       if(state.registrationConflict){res.writeHead(409);res.end(JSON.stringify({code:'MODEL_CONNECTION_CONFLICT',message:input.apiKey}));return;}
+      if(input.label==='Model contains pK7'){
+        res.writeHead(400);res.end(JSON.stringify({code:'MODEL_CONNECTION_INVALID',message:'Previously registered credential pK7'}));return;
+      }
       if(input.apiKey!=='synthetic-connection-at-api'||input.chatModel!=='team-chat'||'unexpected' in input){
         res.writeHead(400);res.end(JSON.stringify({code:'MODEL_CONNECTION_INVALID',message:input.apiKey}));return;
       }
-      const added={...profiles[0],id:'new-main',label:input.label,model:input.chatModel};
+      const added={...profiles[0],id:'new-main',label:input.label,model:input.chatModel,baseUrl:input.baseUrl,gateway:input.gateway??{},
+        capabilities:input.vision&&input.maxInputImages?{tools:'supported',vision:'supported',maxInputImages:input.maxInputImages}:profiles[0].capabilities};
       const next={...state.catalog,revision:'b'.repeat(64),profiles:[...state.catalog.profiles,added]};
       if(!state.unsafeRegistration)state.catalog=next;
       const returned=state.unsafeRegistration==='credential'?{...added,label:`echoed ${input.apiKey}`}:
@@ -143,6 +147,41 @@ test('model connection creation drops credential-bearing upstream responses and 
   state.registrationConflict=true;
   const conflict=await send();assert.equal(conflict.statusCode,409);assert.equal(conflict.json().error.code,'MODEL_CONNECTION_CONFLICT');
   assert.ok(!conflict.body.includes(registration.apiKey));
+});
+
+test('model connection creation forwards a valid visual input limit and requires it when vision is declared',async t=>{
+  const {app,state}=await fixture(t);
+  const send=(fields:object)=>app.inject({method:'POST',url:'/api/model-connections',payload:{...registration,...fields}});
+  const response=await send({vision:true,maxInputImages:2});
+  assert.equal(response.statusCode,200);
+  assert.equal(response.json().catalog.profiles.find((p:any)=>p.id==='new-main').capabilities.maxInputImages,2);
+  for(const fields of [{vision:true},{vision:true,maxInputImages:0},{vision:true,maxInputImages:21},
+    {vision:true,maxInputImages:1.5},{vision:true,maxInputImages:true},{vision:false,maxInputImages:2},{maxInputImages:2}]){
+    assert.equal((await send(fields)).statusCode,400);
+  }
+  assert.equal(state.registrationCalls,1);
+});
+
+test('model connection creation omits the Agent detail if a previously registered short key is detected',async t=>{
+  const {app}=await fixture(t);
+  const result=await app.inject({method:'POST',url:'/api/model-connections',payload:{...registration,label:'Model contains pK7'}});
+  assert.equal(result.statusCode,400);
+  assert.equal(result.json().error.code,'MODEL_CONNECTION_INVALID');
+  assert.ok(!result.body.includes('pK7'));
+});
+
+test('model connection creation accepts the Agent Unicode boundaries and declines unreadable endpoints',async t=>{
+  const {app,state}=await fixture(t);
+  const send=(fields:object)=>app.inject({method:'POST',url:'/api/model-connections',payload:{...registration,...fields}});
+  for(const baseUrl of ['https://300.0.0.1/v1','http://[fe80::1%25eth0]:8080/v1','https://provider.123/v1',
+    'https://[::1]extra/v1','https://xn--invalid-/v1'])assert.equal((await send({baseUrl})).statusCode,400);
+  assert.equal(state.registrationCalls,0);
+  const label='🧩'.repeat(200),type='🔌'.repeat(100),baseUrl='http://[::1]:8080/openai';
+  const result=await send({label,baseUrl,mode:'gateway',gateway:{type}});
+  assert.equal(result.statusCode,200);
+  const profile=result.json().catalog.profiles.find((p:any)=>p.id==='new-main');
+  assert.equal(profile.label,label);assert.equal(profile.gateway.type,type);assert.equal(profile.baseUrl,baseUrl);
+  assert.equal((await app.inject('/api/model-settings')).statusCode,200);
 });
 
 test('production app exposes credential-free model settings and saves choices with version CAS',async t=>{

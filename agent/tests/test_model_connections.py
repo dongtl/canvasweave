@@ -1,6 +1,8 @@
 """Registration is additive, repeatable and free of external requests."""
 import asyncio
+import base64
 from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import os
 from pathlib import Path
@@ -10,10 +12,13 @@ import unittest
 from unittest.mock import patch
 
 import httpx
+from PIL import Image
 
 from agent.config import load_settings
 from agent import main
+from agent.model_checks import run_model_check
 from agent.models import ModelConfigurationError, ModelRegistry
+from agent.visual_inspection import VisualInspectionService, VisualInspectionUnavailable
 
 
 KEY = 'synthetic-registration-key-269'
@@ -104,6 +109,94 @@ class ModelConnectionTests(unittest.TestCase):
         assert ModelRegistry(settings).catalog() == original
         assert not list(Path(settings.checkpoint_path).parent.glob('.model-connections.local.*.tmp'))
         assert models.register_connection(later)['catalog']['revision'] != original['revision']
+
+    def test_vision_registration_persists_the_limit_used_by_visual_inspection(self):
+        models, settings, _ = self.registry
+        result = models.register_connection(connection(vision=True, maxInputImages=2))
+        snapshot = ModelRegistry(settings).resolve({'main': result['profiles']['main']}, ['vision'])
+        profile = snapshot['profiles']['vision']
+        assert profile['capabilities']['maxInputImages'] == 2
+        check = run_model_check(ModelRegistry(settings), {'snapshot': snapshot, 'capability': 'vision', 'live': False, 'maxCalls': 0})
+        assert check == {'status': 'succeeded', 'calls': 0, 'evidence': 'local_configuration'}
+        inspection = VisualInspectionService(None, profile, snapshot['id'], persist=None, ensure_running=None)
+        image = io.BytesIO()
+        Image.new('RGB', (1, 1), 'white').save(image, 'PNG')
+        block = {'type': 'image', 'base64': base64.b64encode(image.getvalue()).decode()}
+        assert inspection.validate_inputs([block, block]) == [image.getvalue(), image.getvalue()]
+        with self.assertRaises(VisualInspectionUnavailable):
+            inspection.validate_inputs([block, block, block])
+
+    def test_new_vision_registration_requires_a_valid_image_limit(self):
+        models, _, _ = self.registry
+        for fields in ({'vision': True}, {'vision': True, 'maxInputImages': 0}, {'vision': True, 'maxInputImages': 21},
+                       {'vision': True, 'maxInputImages': True}, {'vision': True, 'maxInputImages': 1.5},
+                       {'vision': False, 'maxInputImages': 2}, {'maxInputImages': 2}):
+            with self.subTest(fields=fields), self.assertRaises(ModelConfigurationError):
+                models.register_connection(connection(**fields))
+
+    def test_saved_vision_profile_without_a_limit_stays_readable_and_fail_closed(self):
+        _, settings, _ = self.registry
+        storage = Path(settings.checkpoint_path).with_name('model-connections.local.json')
+        storage.parent.mkdir()
+        request = connection(vision=True, chatApiFlavor='chat_completions', gateway={})
+        del request['imageModel']
+        connection_id = 'local-' + '1' * 32
+        storage.write_text(json.dumps({'schemaVersion': 1, 'registrations': [
+            {'id': connection_id, 'request': request, 'imageCapabilities': None},
+        ]}), encoding='utf-8')
+        restarted = ModelRegistry(settings)
+        snapshot = restarted.resolve({'main': connection_id + '-chat'}, ['vision'])
+        assert 'maxInputImages' not in snapshot['profiles']['vision']['capabilities']
+        inspection = VisualInspectionService(None, snapshot['profiles']['vision'], snapshot['id'], persist=None, ensure_running=None)
+        with self.assertRaises(VisualInspectionUnavailable):
+            inspection.validate_inputs([{'type': 'image', 'base64': 'Zm9v'}])
+        assert restarted.validate_snapshot(snapshot) == snapshot
+
+    def test_previous_short_credentials_cannot_enter_new_public_fields_before_or_after_restart(self):
+        models, settings, _ = self.registry
+        short_key = 'pK7'
+        initial = models.register_connection(connection(apiKey=short_key))['catalog']
+        for registry in (models, ModelRegistry(settings)):
+            for index, fields in enumerate(({'label': 'Team pK7 label'}, {'chatModel': 'chat-pK7-endpoint'},
+                    {'baseUrl': 'https://provider.invalid/%70%4B%37/model'},
+                    {'mode': 'gateway', 'gateway': {'type': 'Route pK7', 'singleSubmission': True}})):
+                with self.subTest(fields=fields):
+                    with self.assertRaises(ModelConfigurationError) as caught:
+                        registry.register_connection(connection(requestId=f'follow-up-{index}', **fields))
+                    assert short_key not in str(caught.exception)
+                    assert registry.catalog() == initial
+
+    def test_new_short_credential_cannot_already_be_present_in_a_public_profile(self):
+        models, _, _ = self.registry
+        original = models.register_connection(connection(label='Earlier pK7 model'))['catalog']
+        with self.assertRaises(ModelConfigurationError) as caught:
+            models.register_connection(connection(requestId='register-2', apiKey='pK7'))
+        assert 'pK7' not in str(caught.exception)
+        assert models.catalog() == original
+
+    def test_endpoints_unreadable_by_the_public_api_never_enter_the_store(self):
+        models, settings, _ = self.registry
+        original = models.catalog()
+        for index, url in enumerate(('https://300.0.0.1/v1', 'http://[fe80::1%25eth0]:8080/v1', 'https://provider.123/v1',
+                                     'https://[::1]extra/v1', 'https://xn--invalid-/v1')):
+            with self.subTest(url=url):
+                with self.assertRaises(ModelConfigurationError) as caught:
+                    models.register_connection(connection(requestId=f'bad-endpoint-{index}', baseUrl=url))
+                assert caught.exception.code == 'MODEL_CONNECTION_INVALID'
+                assert models.catalog() == original
+        assert ModelRegistry(settings).catalog() == original
+        assert not Path(settings.checkpoint_path).with_name('model-connections.local.json').exists()
+
+    def test_endpoint_and_unicode_boundaries_preserve_legal_registrations(self):
+        models, settings, _ = self.registry
+        labels = ('🧩' * 200, '🔌' * 100)
+        result = models.register_connection(connection(label=labels[0], baseUrl='http://[::1]:8080/openai',
+            mode='gateway', gateway={'type': labels[1], 'singleSubmission': True}))
+        profile = next(p for p in result['catalog']['profiles'] if p['id'] == result['profiles']['main'])
+        assert profile['label'] == labels[0]
+        assert profile['gateway']['type'] == labels[1]
+        assert profile['baseUrl'] == 'http://[::1]:8080/openai'
+        assert ModelRegistry(settings).catalog() == result['catalog']
 
 
     def test_invalid_connection_never_reaches_catalog_or_disk(self):

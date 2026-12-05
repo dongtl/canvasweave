@@ -1,12 +1,15 @@
 """Validation and private, atomic persistence for locally registered models."""
 from __future__ import annotations
 
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
 from urllib.parse import unquote, urlsplit
+
+import idna
 
 from .config import _http_url
 from .image_model import image_constraints
@@ -22,7 +25,7 @@ PROVIDER_FLAVORS = {
 }
 REQUEST_FIELDS = {'requestId', 'label', 'provider', 'mode', 'baseUrl', 'apiKey', 'chatModel', 'imageModel',
                   'chatApiFlavor', 'imageApiFlavor', 'vision', 'imageReferences', 'imageEdit',
-                  'maxReferenceImages', 'gateway'}
+                  'maxInputImages', 'maxReferenceImages', 'gateway'}
 GATEWAY_FIELDS = {'type', 'version', 'singleSubmission'}
 MAX_LOCAL_CONNECTIONS = 100
 MAX_STORE_BYTES = 1024 * 1024
@@ -30,10 +33,44 @@ MAX_STORE_BYTES = 1024 * 1024
 
 def _text(value, maximum, *, no_space=False):
     if (not isinstance(value, str) or not 1 <= len(value) <= maximum or value != value.strip()
-            or any(ord(char) < 32 or ord(char) == 127 or 0xd800 <= ord(char) <= 0xdfff
+            or any(ord(char) < 32 or ord(char) in (127, 0xfeff) or 0xd800 <= ord(char) <= 0xdfff
                    or no_space and char.isspace() for char in value)):
         raise ValueError('Invalid registration field')
     return value
+
+
+def _registration_url(value):
+    base = _http_url(_text(value, 2048, no_space=True), 'Model connection URL')
+    parsed = urlsplit(base)
+    if (any(delimiter in base for delimiter in ('?', '#', '\\')) or parsed.username is not None
+            or parsed.password is not None or parsed.port == 0):
+        raise ValueError('Invalid connection URL')
+    authority = parsed.netloc
+    if authority.startswith('['):
+        if not re.fullmatch(r'\[[0-9a-fA-F:.]+\](?::[0-9]*)?', authority):
+            raise ValueError('Invalid connection URL')
+    else:
+        if not re.fullmatch(r'[^:\[\]]+(?::[0-9]*)?', authority):
+            raise ValueError('Invalid connection URL')
+        host = parsed.hostname
+        ascii_host = host if host.isascii() else idna.encode(host, uts46=True).decode('ascii')
+        if not re.fullmatch(r'[a-zA-Z0-9_.-]+', ascii_host) or not ascii_host.strip('.'):
+            raise ValueError('Invalid connection URL')
+        labels = ascii_host.removesuffix('.').split('.')
+        for label in labels:
+            if label.lower().startswith('xn--'):
+                idna.decode(label)
+        # WHATWG treats a numeric final label as IPv4. Require an unambiguous dotted quad.
+        if re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]*)', labels[-1], flags=re.IGNORECASE):
+            IPv4Address(ascii_host.removesuffix('.'))
+            if not host.isascii():
+                raise ValueError('Invalid connection URL')
+    return base
+
+
+def public_model_fields(value):
+    fields = ('requestId', 'label', 'baseUrl', 'chatModel', 'imageModel', 'model')
+    return [*(value.get(key) for key in fields), *value.get('gateway', {}).values()]
 
 
 def normalize_connection_request(value):
@@ -46,13 +83,8 @@ def normalize_connection_request(value):
     mode = _text(value.get('mode'), 8)
     if provider not in PROVIDER_FLAVORS or mode not in {'direct', 'gateway'}:
         raise ValueError('Invalid connection type')
-    base = _text(value.get('baseUrl'), 2048, no_space=True)
-    parsed = urlsplit(base)
-    if (any(delimiter in base for delimiter in ('?', '#', '\\')) or parsed.username is not None
-            or parsed.password is not None or parsed.port == 0):
-        raise ValueError('Invalid connection URL')
     normalized = {'requestId': request_id, 'label': _text(value.get('label'), 200), 'provider': provider,
-                  'mode': mode, 'baseUrl': _http_url(base, 'Model connection URL'),
+                  'mode': mode, 'baseUrl': _registration_url(value.get('baseUrl')),
                   'apiKey': _text(value.get('apiKey'), 4096, no_space=True)}
 
     gateway = value.get('gateway', {})
@@ -66,7 +98,7 @@ def normalize_connection_request(value):
 
     chat_flavors, image_flavors = PROVIDER_FLAVORS[provider]
     for model_key, flavor_key, capability_keys, presets, adapted in (
-        ('chatModel', 'chatApiFlavor', {'vision'}, chat_flavors, CHAT_FLAVORS),
+        ('chatModel', 'chatApiFlavor', {'vision', 'maxInputImages'}, chat_flavors, CHAT_FLAVORS),
         ('imageModel', 'imageApiFlavor', {'imageReferences', 'imageEdit', 'maxReferenceImages'}, image_flavors, IMAGE_FLAVORS),
     ):
         if model_key not in value:
@@ -86,15 +118,16 @@ def normalize_connection_request(value):
             if type(value[key]) is not bool:
                 raise ValueError('Invalid model capability')
             normalized[key] = value[key]
+    if 'maxInputImages' in value:
+        maximum = value['maxInputImages']
+        if normalized.get('vision') is not True or type(maximum) is not int or not 1 <= maximum <= 20:
+            raise ValueError('Invalid visual input limit')
+        normalized['maxInputImages'] = maximum
     if 'maxReferenceImages' in value:
         maximum = value['maxReferenceImages']
         if type(maximum) is not int or not 1 <= maximum <= 100:
             raise ValueError('Invalid reference-image limit')
         normalized['maxReferenceImages'] = maximum
-    user_fields = [normalized.get(key) for key in ('requestId', 'label', 'baseUrl', 'chatModel', 'imageModel')]
-    user_fields.extend(normalized['gateway'].values())
-    if contains_credential(user_fields, (normalized['apiKey'],), strict=True):
-        raise ValueError('Invalid public registration field')
     return normalized
 
 

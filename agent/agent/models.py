@@ -13,7 +13,7 @@ from .config import _http_url
 from .image_model import image_constraints
 from .model_connections import (CHAT_FLAVORS, IMAGE_FLAVORS, MAX_LOCAL_CONNECTIONS, PROVIDER_FLAVORS,
                                 LocalModelConnectionStore, contains_credential, normalize_connection_request,
-                                registered_image_capabilities)
+                                public_model_fields, registered_image_capabilities)
 
 PURPOSES = ('main', 'vision', 'imageGenerate', 'imageEdit')
 REQUIRED_CAPABILITY = {'main': 'tools', 'vision': 'vision', 'imageGenerate': 'generate', 'imageEdit': 'edit'}
@@ -101,8 +101,8 @@ class ModelRegistry:
         return tuple(sorted({value for value in values if value}, key=lambda value: (-len(value), value)))
 
     @staticmethod
-    def _assert_public_credentials(value, secrets, *, code='MODEL_CONNECTION_INVALID'):
-        if contains_credential(value, secrets):
+    def _assert_public_credentials(value, secrets, *, code='MODEL_CONNECTION_INVALID', strict=False):
+        if contains_credential(value, secrets, strict=strict):
             raise ModelConfigurationError('A credential was entered in a public model field; correct the local configuration',
                                           code=code)
 
@@ -110,8 +110,13 @@ class ModelRegistry:
         self.revision = fingerprint({'connections': self._connections, 'profiles': self._profiles, 'defaults': self.defaults})
 
     def _check_new_public_fields(self, request, connection, profiles, secrets):
-        self._assert_public_credentials([request['requestId'], connection, profiles], secrets)
-        self._assert_public_credentials(self.catalog(), (request['apiKey'],))
+        self._assert_public_credentials(public_model_fields(request), secrets, strict=True)
+        self._assert_public_credentials([connection, profiles], secrets)
+        catalog = self.catalog()
+        added_secret = (request['apiKey'],)
+        self._assert_public_credentials([catalog['managerUrl'], *map(public_model_fields, catalog['profiles'])],
+                                        added_secret, strict=True)
+        self._assert_public_credentials(catalog, added_secret)
 
     @staticmethod
     def _local_profile_ids(entry):
@@ -128,8 +133,11 @@ class ModelRegistry:
         conn = {'id': connection_id, **{key: request[key] for key in ('mode', 'provider', 'baseUrl', 'gateway')}}
         conn['revision'] = fingerprint(conn)
         profiles, picked = {}, self._local_profile_ids(entry)
+        chat_capabilities = {'tools': True, 'vision': request.get('vision', 'unknown')}
+        if 'maxInputImages' in request:
+            chat_capabilities['maxInputImages'] = request['maxInputImages']
         for purpose, model, flavor, capabilities in (
-            ('main', 'chatModel', 'chatApiFlavor', {'tools': True, 'vision': request.get('vision', 'unknown')}),
+            ('main', 'chatModel', 'chatApiFlavor', chat_capabilities),
             ('imageGenerate', 'imageModel', 'imageApiFlavor', entry['imageCapabilities']),
         ):
             if purpose not in picked:
@@ -166,6 +174,8 @@ class ModelRegistry:
                 return {'catalog': self.catalog(), 'profiles': self._local_profile_ids(previous)}
             if len(self._registrations) >= MAX_LOCAL_CONNECTIONS:
                 raise ModelConfigurationError('The local connection limit has been reached', code='MODEL_CONNECTION_INVALID')
+            if request.get('vision') is True and 'maxInputImages' not in request:
+                raise ModelConfigurationError('Declare the visual input limit for this connection', code='MODEL_CONNECTION_INVALID')
             if 'imageModel' in request and request['mode'] == 'gateway' and request['gateway'].get('singleSubmission') is not True:
                 raise ModelConfigurationError('Image gateway must use a verified single-submission route',
                                               code='MODEL_GATEWAY_UNVERIFIED')

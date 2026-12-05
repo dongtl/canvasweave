@@ -10,7 +10,7 @@ const profileKeys=new Set(['id','label','connectionId','connectionRevision','pro
 const snapshotKeys=new Set(['schemaVersion','id','localOnly','catalogRevision','bindingVersion','bindings','profiles']);
 const gatewayKeys=new Set(['type','version','singleSubmission']);
 const connectionFields=['requestId','label','provider','mode','baseUrl','apiKey','chatModel','imageModel','chatApiFlavor','imageApiFlavor',
-  'vision','imageReferences','imageEdit','maxReferenceImages','gateway'];
+  'vision','imageReferences','imageEdit','maxInputImages','maxReferenceImages','gateway'];
 const chatFlavors=['chat_completions','responses','gemini_generate_content'];
 const imageFlavors=['ark_images','openai_images','gemini_generate_content','gemini_interactions'];
 const capabilityFlags=new Set(['tools','vision','generate','edit','references','mask','structuredOutput']);
@@ -23,22 +23,31 @@ const connectionConflict=()=>new ApiError(409,'MODEL_CONNECTION_CONFLICT','è¯¥æ³
 const purposeForCheck={tools:'main',vision:'vision',generate:'imageGenerate',references:'imageGenerate',edit:'imageEdit'} as const;
 export const localModelSnapshot=():ModelSelectionSnapshot=>({schemaVersion:1,id:'local',localOnly:true,bindings:{},profiles:{}});
 
+function boundedModelText(value:unknown,max:number):value is string{
+  return typeof value==='string'&&value.trim().length>0&&[...value].length<=max;
+}
 function safeUrl(value:unknown):boolean{
-  if(typeof value!=='string'||value.length>2048)return false;
+  if(!boundedModelText(value,2048))return false;
   try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash;}catch{return false;}
 }
 function connectionText(value:unknown,max:number,noSpace=false):value is string{
-  return typeof value==='string'&&value.length>=1&&value.length<=max&&value===value.trim()&&
-    !/[\u0000-\u001F\u007F\uD800-\uDFFF]/u.test(value)&&(!noSpace||!/\s/u.test(value));
+  return boundedModelText(value,max)&&value===value.trim()&&
+    !/[\u0000-\u001F\u007F\uD800-\uDFFF\uFEFF]/u.test(value)&&(!noSpace||!/[\s\u0085]/u.test(value));
 }
 function registrationUrl(value:unknown):boolean{
   if(!connectionText(value,2048,true)||!/^https?:\/\/[^/]/i.test(value)||/[?#\\]/.test(value)||!safeUrl(value))return false;
   const url=new URL(value);
-  return url.port!=='0'&&!value.split('/')[2].includes('@');
+  const authority=value.split('/')[2];
+  if(url.port==='0'||/[@%]/.test(authority))return false;
+  if(url.hostname.startsWith('['))return /^\[[0-9a-fA-F:.]+\](?::[0-9]*)?$/.test(authority);
+  if(!/^[a-zA-Z0-9_.-]+$/.test(url.hostname)||!/[a-zA-Z0-9_-]/.test(url.hostname))return false;
+  // Reject numeric shorthand that the WHATWG parser would silently rewrite.
+  const rawHost=authority.split(':')[0].replace(/\.$/,'');
+  return !/^(?:\d+\.){3}\d+$/.test(url.hostname)||rawHost===url.hostname;
 }
 function validGateway(value:unknown):value is Record<string,unknown>{
   return object(value)&&Object.keys(value).every(key=>gatewayKeys.has(key)&&
-    (key==='singleSubmission'?typeof value[key]==='boolean':typeof value[key]==='string'&&value[key].length<=100));
+    (key==='singleSubmission'?typeof value[key]==='boolean':typeof value[key]==='string'&&[...value[key]].length<=100));
 }
 function includesCredential(value:unknown,key:string,strict=false):boolean{
   if(typeof value==='string'){
@@ -56,11 +65,14 @@ function connectionRequest(input:unknown):Record<string,unknown>&{apiKey:string}
     !['volcengine','openai','gemini','openai_compatible'].some(provider=>provider===input.provider)||
     !['direct','gateway'].some(mode=>mode===input.mode))throw invalidConnection();
   const {apiKey,...fields}=input;
+  const validVisionLimit=input.vision===true?
+    typeof input.maxInputImages==='number'&&Number.isInteger(input.maxInputImages)&&input.maxInputImages>=1&&input.maxInputImages<=20:
+    input.maxInputImages===undefined;
   if((input.chatModel===undefined&&input.imageModel===undefined)||
     [input.chatModel,input.imageModel].some(model=>model!==undefined&&!connectionText(model,200,true))||
     (input.chatApiFlavor!==undefined&&!chatFlavors.some(flavor=>flavor===input.chatApiFlavor))||
     (input.imageApiFlavor!==undefined&&!imageFlavors.some(flavor=>flavor===input.imageApiFlavor))||
-    [input.vision,input.imageReferences,input.imageEdit].some(flag=>flag!==undefined&&typeof flag!=='boolean')||
+    [input.vision,input.imageReferences,input.imageEdit].some(flag=>flag!==undefined&&typeof flag!=='boolean')||!validVisionLimit||
     (input.maxReferenceImages!==undefined&&(!Number.isSafeInteger(input.maxReferenceImages)||Number(input.maxReferenceImages)<1||Number(input.maxReferenceImages)>100))||
     (input.gateway!==undefined&&(!validGateway(input.gateway)||input.mode==='direct'&&Object.keys(input.gateway).length>0))||
     (input.chatModel===undefined&&(input.chatApiFlavor!==undefined||input.vision!==undefined))||
@@ -83,7 +95,7 @@ function validBindings(value:unknown):value is ModelBindings{
 }
 function validProfile(value:unknown,withAvailability=false):value is ModelProfile{
   return object(value)&&Object.keys(value).every(k=>profileKeys.has(k))&&
-    ['id','label','connectionId','provider','model','apiFlavor','capabilitySource'].every(k=>nonempty(value[k],200))&&
+    ['id','label','connectionId','provider','model','apiFlavor','capabilitySource'].every(k=>boundedModelText(value[k],200))&&
     hex(value.connectionRevision)&&hex(value.revision)&&['direct','gateway'].includes(String(value.mode))&&safeUrl(value.baseUrl)&&
     validGateway(value.gateway)&&validCapabilities(value.capabilities)&&
     (!withAvailability||typeof value.available==='boolean');
@@ -103,12 +115,12 @@ function publicCatalog(value:unknown):ModelCatalog{
 function validReceipt(value:unknown):boolean{
   const fields=['requestedProvider','requestedModel','reportedProvider','reportedModel','profileId','profileRevision','providerRequestId',
     'evidenceBoundary','referenceHashes','referenceCount','userPrompt','effectivePrompt','size','operation','submission'];
-  if(!object(value)||Object.keys(value).some(k=>!fields.includes(k))||!nonempty(value.requestedProvider,100)||!nonempty(value.requestedModel,200)||
+  if(!object(value)||Object.keys(value).some(k=>!fields.includes(k))||!nonempty(value.requestedProvider,100)||!boundedModelText(value.requestedModel,200)||
     !['provider_request','gateway_request'].includes(String(value.evidenceBoundary))||!['not_sent','sent','unknown'].includes(String(value.submission))||
     !Array.isArray(value.referenceHashes)||value.referenceHashes.length>100||!value.referenceHashes.every(hex)||value.referenceCount!==value.referenceHashes.length||
     typeof value.userPrompt!=='string'||value.userPrompt.length>100000||typeof value.effectivePrompt!=='string'||value.effectivePrompt.length>200000||
     (value.size!==null&&!nonempty(value.size,100)))return false;
-  return ['reportedProvider','reportedModel','providerRequestId','profileId','profileRevision','operation'].every(k=>value[k]===undefined||value[k]===null||nonempty(value[k],200));
+  return ['reportedProvider','reportedModel','providerRequestId','profileId','profileRevision','operation'].every(k=>value[k]===undefined||value[k]===null||boundedModelText(value[k],200));
 }
 
 export function requiredModelPurposes(run:Run,input:ExecuteRequest):ModelPurpose[]{
