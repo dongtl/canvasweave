@@ -86,7 +86,7 @@ class ModelRegistry:
         self._assert_public_credentials(self.catalog(), self._secrets, code='MODEL_CONFIG_INVALID')
         try:
             for entry in self._registration_store.read():
-                request = normalize_connection_request(entry['request'])
+                request = normalize_connection_request(entry['request'], restoring=True)
                 if request != entry['request'] or request['requestId'] in self._registrations:
                     raise ValueError('Invalid saved registration')
                 connection, profiles, _ = self._local_registration(entry)

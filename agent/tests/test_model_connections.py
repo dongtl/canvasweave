@@ -2,6 +2,7 @@
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import io
 import json
 import os
@@ -10,6 +11,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
 import httpx
 from PIL import Image
@@ -17,7 +19,7 @@ from PIL import Image
 from agent.config import load_settings
 from agent import main
 from agent.model_checks import run_model_check
-from agent.models import ModelConfigurationError, ModelRegistry
+from agent.models import ModelConfigurationError, ModelRegistry, fingerprint
 from agent.visual_inspection import VisualInspectionService, VisualInspectionUnavailable
 
 
@@ -174,10 +176,90 @@ class ModelConnectionTests(unittest.TestCase):
         assert 'pK7' not in str(caught.exception)
         assert models.catalog() == original
 
+    def test_admin_profile_and_connection_ids_are_checked_for_new_short_credentials(self):
+        _, settings, _ = self.registry
+        admin_path = Path(settings.checkpoint_path).parent.parent / 'profiles.json'
+        settings = replace(settings, model_profiles_path=str(admin_path), model_credentials={'ADMIN_MODEL_KEY': 'synthetic-admin-key'})
+        short_key = 'pK7'
+        for profile_id, connection_id in (('team-pK7-profile', 'primary'), ('editor', 'team-pK7-east')):
+            with self.subTest(profile_id=profile_id, connection_id=connection_id):
+                admin_path.write_text(json.dumps({'schemaVersion': 1, 'connections': [{
+                    'id': connection_id, 'mode': 'direct', 'provider': 'openai',
+                    'baseUrl': 'https://admin-provider.invalid/v1', 'credentialEnv': 'ADMIN_MODEL_KEY',
+                }], 'profiles': [{
+                    'id': profile_id, 'label': 'Editorial assistant', 'connectionId': connection_id,
+                    'model': 'admin-chat', 'apiFlavor': 'chat_completions', 'capabilities': {'tools': True},
+                }], 'defaults': {'main': profile_id}}), encoding='utf-8')
+                models = ModelRegistry(settings)
+                initial = models.catalog()
+                with self.assertRaises(ModelConfigurationError) as caught:
+                    models.register_connection(connection(apiKey=short_key))
+                assert caught.exception.code == 'MODEL_CONNECTION_INVALID'
+                assert short_key not in str(caught.exception)
+                assert models.catalog() == initial
+                assert not Path(settings.checkpoint_path).with_name('model-connections.local.json').exists()
+
+    def test_generated_ids_can_coincidentally_contain_a_short_credential_substring(self):
+        models, settings, _ = self.registry
+        with patch('agent.models.uuid4', side_effect=[UUID('abc81111-1111-1111-1111-111111111111'),
+                                                     UUID('22222222-2222-2222-2222-222222222222')]):
+            first = models.register_connection(connection())
+            second = models.register_connection(connection(requestId='second-register', apiKey='bc8'))
+        assert 'bc8' in first['profiles']['main']
+        assert second['profiles']['main'] != first['profiles']['main']
+        assert ModelRegistry(settings).catalog() == second['catalog']
+
+    def test_saved_compatible_endpoint_keeps_exact_revisions_and_snapshot(self):
+        _, settings, _ = self.registry
+        storage = Path(settings.checkpoint_path).with_name('model-connections.local.json')
+        storage.parent.mkdir()
+        records = []
+        for index, url in enumerate(('http://127.1:8080/v1', 'http://0x7f000001:8080/v1', 'http://0177.1:8080/v1',
+                                     'http://%31%32%37.1:8080/v1', 'https://e+xample.invalid/v1'), start=1):
+            request = connection(requestId=f'old-register-{index}', baseUrl=url, chatApiFlavor='chat_completions', gateway={})
+            del request['imageModel']
+            records.append({'id': 'local-' + f'{index:032x}', 'request': request, 'imageCapabilities': None})
+        original = json.dumps({'schemaVersion': 1, 'registrations': records})
+        storage.write_text(original, encoding='utf-8')
+
+        restarted = ModelRegistry(settings)
+        for record in records:
+            connection_id = record['id']
+            url = record['request']['baseUrl']
+            expected = {'id': connection_id + '-chat', 'label': 'My connection', 'connectionId': connection_id,
+                'connectionRevision': fingerprint({'id': connection_id, 'mode': 'direct', 'provider': 'openai', 'baseUrl': url, 'gateway': {}}),
+                'provider': 'openai', 'mode': 'direct', 'baseUrl': url, 'gateway': {}, 'model': 'team-chat',
+                'apiFlavor': 'chat_completions', 'capabilities': {'tools': 'supported', 'vision': 'unknown'},
+                'capabilitySource': 'local_registration'}
+            expected['revision'] = fingerprint(expected)
+            bindings = {'main': expected['id'], 'vision': None, 'imageGenerate': None, 'imageEdit': None}
+            old_snapshot = {'schemaVersion': 1, 'catalogRevision': 'f' * 64, 'bindingVersion': 2, 'bindings': bindings,
+                'profiles': {'main': expected, 'vision': None, 'imageGenerate': None, 'imageEdit': None}, 'localOnly': False}
+            old_snapshot['id'] = fingerprint(old_snapshot)
+            assert restarted.validate_snapshot(old_snapshot) == old_snapshot
+            assert restarted.resolve(bindings, ['main'])['profiles']['main'] == expected
+            assert restarted.credential(connection_id, expected['connectionRevision']) == KEY
+        assert storage.read_text(encoding='utf-8') == original
+
+    def test_restore_does_not_open_invalid_numeric_or_scoped_hosts(self):
+        _, settings, _ = self.registry
+        storage = Path(settings.checkpoint_path).with_name('model-connections.local.json')
+        storage.parent.mkdir()
+        for url in ('https://300.0.0.1/v1', 'http://256.1/v1', 'http://foo..1/v1', 'http://[fe80::1%25eth0]/v1'):
+            with self.subTest(url=url):
+                request = connection(baseUrl=url, chatApiFlavor='chat_completions', gateway={})
+                del request['imageModel']
+                storage.write_text(json.dumps({'schemaVersion': 1, 'registrations': [
+                    {'id': 'local-' + '1' * 32, 'request': request, 'imageCapabilities': None},
+                ]}), encoding='utf-8')
+                with self.assertRaises(ModelConfigurationError) as caught:
+                    ModelRegistry(settings)
+                assert KEY not in str(caught.exception)
+
     def test_endpoints_unreadable_by_the_public_api_never_enter_the_store(self):
         models, settings, _ = self.registry
         original = models.catalog()
-        for index, url in enumerate(('https://300.0.0.1/v1', 'http://[fe80::1%25eth0]:8080/v1', 'https://provider.123/v1',
+        for index, url in enumerate(('https://300.0.0.1/v1', 'http://127.1:8080/v1', 'http://[fe80::1%25eth0]:8080/v1', 'https://provider.123/v1',
                                      'https://[::1]extra/v1', 'https://xn--invalid-/v1')):
             with self.subTest(url=url):
                 with self.assertRaises(ModelConfigurationError) as caught:

@@ -39,7 +39,25 @@ def _text(value, maximum, *, no_space=False):
     return value
 
 
-def _registration_url(value):
+def _saved_ipv4_is_public(labels):
+    if len(labels) > 4 or not all(labels):
+        return False
+    numbers = []
+    for label in labels:
+        if label.lower().startswith('0x'):
+            digits, radix, pattern = label[2:] or '0', 16, r'[0-9a-fA-F]+'
+        elif len(label) > 1 and label.startswith('0'):
+            digits, radix, pattern = label[1:], 8, r'[0-7]+'
+        else:
+            digits, radix, pattern = label, 10, r'[0-9]+'
+        if not re.fullmatch(pattern, digits):
+            return False
+        numbers.append(int(digits, radix))
+    # Browsers let the last component fill the remaining bytes (127.1 is 127.0.0.1).
+    return all(number <= 255 for number in numbers[:-1]) and numbers[-1] < 256 ** (5 - len(numbers))
+
+
+def _registration_url(value, *, restoring):
     base = _http_url(_text(value, 2048, no_space=True), 'Model connection URL')
     parsed = urlsplit(base)
     if (any(delimiter in base for delimiter in ('?', '#', '\\')) or parsed.username is not None
@@ -52,28 +70,39 @@ def _registration_url(value):
     else:
         if not re.fullmatch(r'[^:\[\]]+(?::[0-9]*)?', authority):
             raise ValueError('Invalid connection URL')
-        host = parsed.hostname
+        host = unquote(parsed.hostname, errors='strict') if restoring else parsed.hostname
         ascii_host = host if host.isascii() else idna.encode(host, uts46=True).decode('ascii')
-        if not re.fullmatch(r'[a-zA-Z0-9_.-]+', ascii_host) or not ascii_host.strip('.'):
+        if restoring:
+            # Older saved URLs may contain safe host spellings we do not allow for new registrations.
+            valid_host = bool(ascii_host) and not re.search(r'[\x00-\x20\x7f#%/:<>?@\[\\\]\^|]', ascii_host)
+        else:
+            valid_host = bool(re.fullmatch(r'[a-zA-Z0-9_.-]+', ascii_host) and ascii_host.strip('.'))
+        if not valid_host:
             raise ValueError('Invalid connection URL')
         labels = ascii_host.removesuffix('.').split('.')
         for label in labels:
             if label.lower().startswith('xn--'):
                 idna.decode(label)
-        # WHATWG treats a numeric final label as IPv4. Require an unambiguous dotted quad.
+        # WHATWG treats a numeric final label as IPv4. New addresses need a dotted quad.
         if re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]*)', labels[-1], flags=re.IGNORECASE):
-            IPv4Address(ascii_host.removesuffix('.'))
-            if not host.isascii():
-                raise ValueError('Invalid connection URL')
+            if restoring:
+                if not _saved_ipv4_is_public(labels):
+                    raise ValueError('Invalid connection URL')
+            else:
+                IPv4Address(ascii_host.removesuffix('.'))
+                if not host.isascii():
+                    raise ValueError('Invalid connection URL')
     return base
 
 
 def public_model_fields(value):
     fields = ('requestId', 'label', 'baseUrl', 'chatModel', 'imageModel', 'model')
+    if value.get('capabilitySource') == 'administrator':
+        fields += ('id', 'connectionId')
     return [*(value.get(key) for key in fields), *value.get('gateway', {}).values()]
 
 
-def normalize_connection_request(value):
+def normalize_connection_request(value, *, restoring=False):
     if not isinstance(value, dict) or set(value) - REQUEST_FIELDS:
         raise ValueError('Invalid registration fields')
     request_id = _text(value.get('requestId'), 128, no_space=True)
@@ -84,7 +113,7 @@ def normalize_connection_request(value):
     if provider not in PROVIDER_FLAVORS or mode not in {'direct', 'gateway'}:
         raise ValueError('Invalid connection type')
     normalized = {'requestId': request_id, 'label': _text(value.get('label'), 200), 'provider': provider,
-                  'mode': mode, 'baseUrl': _registration_url(value.get('baseUrl')),
+                  'mode': mode, 'baseUrl': _registration_url(value.get('baseUrl'), restoring=restoring),
                   'apiKey': _text(value.get('apiKey'), 4096, no_space=True)}
 
     gateway = value.get('gateway', {})
