@@ -192,6 +192,10 @@ export class Store {
     if(!row)throw new ApiError(404,'RUN_NOT_FOUND','Parent run does not exist');
     const run:Run={...JSON.parse(row.body),status:row.status};assertRunAuthority(w,run);
     const goal=w.goal!;
+    const reviewOnly=!!run.deliveryReview||(w.deliverySessions??[]).some(session=>session.ownerRunId===run.id&&session.requestKey.startsWith('user-review:'));
+    if(reviewOnly&&(['requirement','plan','constraints','acceptance','continuedFromGoalId'].some(key=>input[key]!==undefined)||
+      input.status!==undefined&&!['waiting_user','completed','deliverable'].includes(input.status)))
+      throw new ApiError(409,'DELIVERY_REVIEW_ONLY','本轮仅审阅已有成果，不能修改目标、计划、约束或验收标准');
     const rows=await db.many(`SELECT body,status FROM ${db.table('media_workflow_runs')} WHERE task_id=? ORDER BY created_at,rowid`,[taskId]);
     const runs:Run[]=rows.map(row=>({...JSON.parse(row.body),status:row.status}));
     if(input.requirement!==undefined && input.requirement!==goal.requirement)
@@ -588,10 +592,12 @@ export class Store {
         THEN json_extract(input_snapshot,'$.task.graph') END AS captured_graph
       FROM ${db.table('media_workflow_runs')}
       WHERE task_id=? AND task_id IN (${this.activeTaskIds(db)}) ORDER BY created_at,id`,[taskId]);
+    const unidentified=new Set((await this.unconfirmedDispatchRuns(db,taskId)).map(row=>String(row.id)));
     return rows.map(row=>{
       const run:Run={...JSON.parse(row.body),status:row.status};
       // Existing rows already have an immutable graph in the input snapshot.
       if(row.captured_graph) run.imageNodeIds=executionImageNodeIds(JSON.parse(row.captured_graph),run);
+      if(run.status==='unknown'&&executionOperation(run.operation))run.dispatchUnconfirmed=unidentified.has(run.id);
       return run;
     });
   }
@@ -840,13 +846,16 @@ export class Store {
     return parse<Run>(await this.db.one(`SELECT body FROM ${this.db.table('media_workflow_runs')} WHERE status='queued' AND task_id IN (${this.activeTaskIds()})${filter} AND id NOT IN (SELECT run_id FROM ${this.db.table('media_workflow_run_requests')} WHERE request_id LIKE 'delegate-wait:%') ORDER BY created_at,id LIMIT 1`));
   }
   private async unconfirmedDispatch(db:Db,taskId:string) {
+    return (await this.unconfirmedDispatchRuns(db,taskId))[0];
+  }
+  private async unconfirmedDispatchRuns(db:Db,taskId:string) {
     // Until the original execution reports back it may still reach any later node in its graph.
     // Fresh edit commands also allocate fresh node IDs, so node ID alone cannot fence a duplicate.
-    return db.one(`SELECT r.id FROM ${db.table('media_workflow_runs')} r WHERE r.task_id=? AND r.status='unknown'
+    return db.many(`SELECT r.id FROM ${db.table('media_workflow_runs')} r WHERE r.task_id=? AND r.status='unknown'
       AND r.operation NOT IN ('chat','resume','delegate') AND (
         NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_run_events')} e WHERE e.run_id=r.id AND e.status='unknown' AND e.reason='agent_completion')
         OR (NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_run_events')} e WHERE e.run_id=r.id AND e.reason='provider_scope_identified')
-          AND NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_node_runs')} n WHERE n.run_id=r.id AND n.status IN ('running','unknown')))) LIMIT 1`,[taskId]);
+          AND NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_node_runs')} n WHERE n.run_id=r.id AND n.status IN ('running','unknown'))))`,[taskId]);
   }
   async claimRun(id: string): Promise<boolean> {
     return this.db.transaction(async db=>{

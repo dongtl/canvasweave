@@ -82,7 +82,8 @@ class WorkflowAdvisoryTests(unittest.TestCase):
         runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=lambda _: None,
                               tool_call_id='call-1', store=None)
         result = tools['run_nodes'].invoke({'expected_revision': 7, 'runtime': runtime})
-        self.assertIn('not executable', result)
+        self.assertFalse(json.loads(result)['submitted'])
+        self.assertEqual(json.loads(result)['failures'][0]['recovery'],'repair')
 
 
 if __name__ == '__main__':

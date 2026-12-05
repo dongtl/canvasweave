@@ -30,6 +30,11 @@ def failure(category='input', recovery='repair', submission='not_sent'):
 
 
 class ResumeContextTests(unittest.TestCase):
+    def test_unknown_receipt_is_not_hidden_by_an_optimistic_success_status(self):
+        snap,workspace,run=state(status='succeeded')
+        snap['nodeRuns'][0].update(modelReceipt={'submission':'unknown'},outputs={'images':[{'assetId':'result'}]})
+        self.assertEqual(resume_context(snap,workspace,run)['mode'],'verify')
+
     def test_known_preflight_failure_is_repair_and_keeps_successful_partial_work(self):
         snap,workspace,run=state(failure=failure())
         snap['nodeRuns'].append({'id':'ok','runId':'child','nodeId':'kept','nodeType':'text.template','status':'succeeded','outputs':{'text':'keep'}})
@@ -180,10 +185,13 @@ class NativeRecoveryTests(unittest.TestCase):
 
     def test_question_and_diagnosis_are_not_replaced_by_generic_delivery_copy(self):
         report={'status':'needs_adjustment','acceptanceRevision':1,'issues':[{'code':'MISSING_OUTPUT','message':'Missing output'}],'items':[]}
-        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:report,review_only=True)
+        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:report,review_only=True,recovery_context=lambda:{
+            'waitingUser':True,'failures':[{'message':'The font file is missing.'}],
+            'questions':[{'text':'Which of the uploaded fonts should I use?'}]})
         answer='The font file is missing. Which of the uploaded fonts should I use?'
         result=middleware.after_model({'messages':[AIMessage(content=answer)]},None)
-        self.assertIn(answer,result['messages'][0].content)
+        self.assertIn('The font file is missing.',result['messages'][0].content)
+        self.assertIn('Which of the uploaded fonts should I use?',result['messages'][0].content)
 
     def test_same_unresolved_report_stops_with_truthful_explanation_instead_of_looping(self):
         report={'status':'not_checked','acceptanceRevision':1,'issues':[],'items':[]}
@@ -193,7 +201,8 @@ class NativeRecoveryTests(unittest.TestCase):
             result=middleware.after_model({'messages':messages},None)
             messages.extend(result['messages']);messages.append(AIMessage(content='No progress'))
         self.assertNotIn('jump_to',result)
-        self.assertIn('No progress',result['messages'][0].content)
+        self.assertIn('任务尚未完成',result['messages'][0].content)
+        self.assertNotIn('No progress',result['messages'][0].content)
 
 
 if __name__=='__main__':unittest.main()

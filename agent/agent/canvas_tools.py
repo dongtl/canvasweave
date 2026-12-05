@@ -299,15 +299,15 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
         ensure_running()
         snap = api.snapshot(task_id)
         try:
-            _, order, _ = validate_executable_graph(snap['task']['graph'], scope, node_id or None,
-                                                   image_model_name=image_model_id)
+            inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
+            order=[ident for ident in inspection['selectedNodeIds'] if ident not in inspection['deferredActivationNodeIds']+inspection['inactiveNodeIds']]
             warnings = image_workflow_advisories(snap['task']['graph'], order)
             needs_adjustment = [item for item in warnings
                                 if item['code'] in {'DOCUMENT_TEXT_AS_IMAGE_PROMPT', 'PRESERVE_WITHOUT_REFERENCE'}]
-            inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
             return json.dumps({'valid':not inspection['failures'], 'revision': snap['task']['revision'],
                                'readyForAgentRun': not needs_adjustment and not inspection['failures'],
                                'agentRunStatus': 'needs_adjustment' if needs_adjustment or inspection['failures'] else 'ready',
+                               **({'issue':inspection['failures'][0]['message']} if inspection['failures'] else {}),
                                'warnings': warnings,**inspection}, ensure_ascii=False)
         except ValueError as exc:
             return json.dumps({'valid': False, 'revision': snap['task']['revision'],
@@ -372,16 +372,12 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
         if node_id and not any(node['id'] == node_id for node in snap['task']['graph']['nodes']):
             raise ToolException('未提交：node_id 必须是最新画布中的单个节点 ID，不能拼接多个 ID。先调用 get_latest_task；运行整图请使用 scope=all 并省略 node_id。')
         if snap['task']['revision'] == expected_revision or hasattr(api, 'command'):
-            try:
-                _, order, _ = validate_executable_graph(snap['task']['graph'], scope, node_id or None,
-                                                        image_model_name=image_model_id)
-            except ValueError as exc:
-                return 'Workflow is not executable: ' + redact(str(exc))[:500]
             inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
             if inspection['failures']:
                 raise ToolException(json.dumps({'submitted':False,
                     'status':'needs_verification' if any(item['recovery']=='verify' for item in inspection['failures']) else 'needs_adjustment',
                     **inspection,'message':'未提交。读取具体失败、实际输入与节点能力，按原目标修正计划或输入后重新校验，保留已有结果。提交结果未知时先核实，不重复执行。'},ensure_ascii=False))
+            order=[ident for ident in inspection['selectedNodeIds'] if ident not in inspection['deferredActivationNodeIds']+inspection['inactiveNodeIds']]
             raw_document_prompts = [item for item in image_workflow_advisories(snap['task']['graph'], order)
                                     if item['code'] in {'DOCUMENT_TEXT_AS_IMAGE_PROMPT', 'PRESERVE_WITHOUT_REFERENCE'}]
             if raw_document_prompts:

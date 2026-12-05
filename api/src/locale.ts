@@ -35,6 +35,7 @@ export function englishErrors(header:string|string[]|undefined):boolean {
 }
 
 const messages:Record<string,string>={
+  DELIVERY_REVIEW_ONLY:'This turn reviews existing results only. It cannot change the goal, plan, constraints or acceptance criteria.',
   MODEL_SETTINGS_CONFLICT:'Model choices changed elsewhere. Your draft is preserved. Reload, compare the latest choices and confirm before saving.',
   MODEL_CATALOG_CHANGED:'The model catalog changed. Reload and confirm the selection again.',
   CANVAS_MODEL_CHANGED:'Model choices changed after this preview. Refresh the update scope before confirming.',

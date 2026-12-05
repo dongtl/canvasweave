@@ -1,7 +1,7 @@
 """Observations for the existing SDK coordinator, not a second agent runtime."""
 from __future__ import annotations
 
-from .execution_failure import execution_failure
+from .execution_failure import normalize_execution_failure, execution_failure
 from .runtime_control import RunInterrupted
 
 _PAID = {'llm', 'image.generate', 'image.edit'}
@@ -16,9 +16,9 @@ def resume_context(snapshot, workspace, run):
     triggers.add(run.get('parentRunId') if run.get('operation') == 'resume' else run['id'])
     triggers.discard(None)
     runs = [row for row in snapshot.get('runs', []) if not run.get('goalId') or row.get('goalId') == run['goalId']]
-    related = set(triggers)
+    related = set(triggers)|{run['id']}
     for _ in runs:
-        children = {row['id'] for row in runs if row.get('parentRunId') in related and row['id'] != run['id']}
+        children = {row['id'] for row in runs if row.get('parentRunId') in related}
         if children <= related: break
         related.update(children)
     outcomes = [row for row in runs if row['id'] in related and row.get('operation') in {'execute','generate','delegate'}]
@@ -26,31 +26,27 @@ def resume_context(snapshot, workspace, run):
     latest = {row.get('nodeId'):row for row in records if row.get('nodeId')}
     failures, unknown = [], set()
     for row in records:
-        if row.get('status') not in {'failed','unknown'}: continue
+        if row.get('status')=='running':continue
+        problem=normalize_execution_failure(row)
+        if not problem:continue
         newer = latest.get(row.get('nodeId')) or {}
-        if row.get('status')=='failed' and newer.get('status')=='succeeded' and not newer.get('stale'):
+        if problem['recovery']!='verify' and newer.get('status')=='succeeded' and not newer.get('stale'):
             continue
         paid = row.get('nodeType') in _PAID
-        problem = row.get('failure')
-        if row.get('status') == 'unknown' or paid and not problem:
-            problem = execution_failure(RuntimeError('Earlier submission needs an authoritative result before replay'),
-                                        phase='execution',record=row,paid=paid)
-        elif not problem:
-            problem = execution_failure(ValueError(row.get('error') or 'Inspect the failed local operation and its actual inputs'),phase='execution')
         if row.get('nodeId'): problem = {**problem,'nodeId':row['nodeId']}
         failures.append(problem)
         if paid and row.get('nodeId') and (row.get('status') == 'unknown' or problem['recovery'] == 'verify'):
             unknown.add(row['nodeId'])
     recorded_runs = {row.get('runId') for row in records if row.get('status') in {'failed','unknown'}}
+    nodes={node['id']:node for node in snapshot.get('task',{}).get('graph',{}).get('nodes',[])}
     for row in outcomes:
         if row.get('status') not in {'failed','unknown'}: continue
-        problem = row.get('failure')
-        if row.get('status') == 'unknown':
-            problem = execution_failure(RuntimeError('Execution acknowledgement is unknown; inspect saved attempts and provider receipts'),phase='execution',paid=True)
-            unknown.update(row.get('imageNodeIds') or [])
-        elif not problem and row['id'] not in recorded_runs:
-            problem = execution_failure(RuntimeError(row.get('error') or 'Execution failed before a node result was recorded; inspect the run'),phase='execution')
-        if problem and row['id'] not in recorded_runs: failures.append(problem)
+        if row['id'] in recorded_runs and not row.get('dispatchUnconfirmed'):continue
+        paid_ids=[ident for ident in row.get('imageNodeIds') or [] if nodes.get(ident,{}).get('type') in _PAID or ident not in nodes]
+        problem=normalize_execution_failure(row,paid=bool(paid_ids))
+        if problem:
+            failures.append(problem)
+            if problem['recovery']=='verify':unknown.update(paid_ids)
     # Include active work for the same goal, even if a different child woke us.
     pending = any(row['id'] != run['id'] and row.get('operation') in {'execute','generate','delegate'}
                   and row.get('status') in {'queued','running'} for row in runs)

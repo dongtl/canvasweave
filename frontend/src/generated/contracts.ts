@@ -84,6 +84,8 @@ export interface Run { id: string; taskId: string; operation: 'chat' | 'delegate
   /** Explicit user review admission; execution tools remain disabled for this chat. */
   deliveryReview?:{mode:DeliveryReviewMode;sourceGoalId:string;scopeHash:string};
   failure?:ExecutionFailure;
+  /** Derived from durable completion/scope evidence; false means node-scoped uncertainty. */
+  dispatchUnconfirmed?:boolean;
   /** Interaction language captured with the admitted chat intent and inherited by child runs. */
   locale?:Locale;
   /** Captured once by server-side admission; never supplied by a browser. */

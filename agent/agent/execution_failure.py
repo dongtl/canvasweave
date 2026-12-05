@@ -68,3 +68,30 @@ def execution_failure(exc, *, phase, node=None, inputs=None, record=None, paid=F
     elif inputs:
         failure['inputHash'] = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
     return failure
+
+
+def normalize_execution_failure(record, *, paid=None):
+    """Read persisted evidence once; a status or optimistic hint cannot erase a receipt."""
+    if paid is None:paid=record.get('nodeType') in {'llm','image.generate','image.edit'}
+    status=record.get('status');problem=record.get('failure')
+    receipt=(record.get('modelReceipt') or {}).get('submission')
+    rejected=bool(problem and problem.get('category')=='provider' and
+                  problem.get('code')=='PROVIDER_REQUEST_REJECTED' and
+                  problem.get('recovery') in {'diagnose','human'})
+    uncertain=(status=='unknown' or paid and (
+        status=='running' or receipt=='unknown' or
+        status!='succeeded' and bool(record.get('outputs')) or
+        receipt=='sent' and status!='succeeded' and not rejected or
+        problem and problem.get('recovery')=='verify' or
+        status=='failed' and problem is None))
+    if uncertain:
+        result=execution_failure(UnknownSubmission('An earlier execution needs an authoritative result before replay'),
+                                 phase=(problem or {}).get('phase','execution'),record=record,paid=paid)
+        reason=(problem or {}).get('message') or record.get('error')
+        if isinstance(reason,str) and reason.strip():
+            result['message']='Verify prior submission before replay. '+safe_error(ValueError(reason))['message'][:900]
+    elif status=='failed':
+        result=problem or execution_failure(ValueError(record.get('error') or 'Inspect the failed local operation and its actual inputs'),phase='execution')
+    else:return None
+    ident=record.get('nodeId') or (problem or {}).get('nodeId')
+    return {**result,**({'nodeId':ident} if ident else {})}

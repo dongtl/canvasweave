@@ -69,6 +69,7 @@ class _GoalUpdateArgs(_AcceptanceFields):
 
 
 _DELIVERY_HINTS = {
+    'DELIVERY_REVIEW_ONLY': '本轮仅审阅已有成果，不能修改目标、计划、约束或验收标准；保留具体问题和检查结果。',
     'GOAL_REQUIREMENT_IMMUTABLE': '目标的用户原文不可改写。保留原文，通过来源消息和新版清单记录真实后续要求。',
     'GOAL_NOT_FOUND': '目标不存在。用 list_agent_tasks 读取当前目标或核对历史目标 ID。',
     'INVALID_ACCEPTANCE': '检查验收清单的结构、真实来源消息、条件类型及节点输出绑定。',

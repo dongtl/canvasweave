@@ -16,6 +16,44 @@ test('typed preflight diagnosis crosses the actual activity event boundary',()=>
   }
 });
 
+test('explicit review cannot rewrite goal constraints or plan through the API',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'review-authority-'));
+  const app=await createApp({databasePath:join(directory,'db.sqlite'),storagePath:join(directory,'files'),internalToken:'review-test',workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(directory,{recursive:true,force:true});});
+  const stamp='2026-12-05T00:00:00.000Z';
+  await app.store.createTask({id:'task',title:'Review',requirement:'Keep original constraints',revision:0,messages:[],createdAt:stamp,updatedAt:stamp,graph:{schemaVersion:2,nodes:[],edges:[]}});
+  const {run:parent}=await app.store.admitChat('task',{message:'Review only',requestId:'review'});
+  await app.store.claimRun(parent.id);
+  await app.store.createRun({id:'review',taskId:'task',operation:'chat',status:'running',goalId:parent.goalId,inputRevision:0,createdAt:stamp,updatedAt:stamp,deliveryReview:{mode:'full',sourceGoalId:parent.goalId!,scopeHash:'scope'}});
+  const before=await app.store.workspace('task');
+  for(const change of [{constraints:['Replace original user constraints']},{plan:[]}]) {
+    const response=await app.inject({method:'POST',url:'/internal/tasks/task/goal',headers:{'x-internal-token':'review-test'},payload:{parentRunId:'review',status:'active',...change}});
+    assert.equal(response.statusCode,409,response.body);
+    assert.equal(response.json().error.code,'DELIVERY_REVIEW_ONLY');
+  }
+  assert.deepEqual((await app.store.workspace('task')).goal?.constraints,before.goal?.constraints);
+  assert.deepEqual((await app.store.workspace('task')).goal?.plan,before.goal?.plan);
+});
+
+test('run projections distinguish unidentified dispatch from acknowledged node-scoped uncertainty',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'dispatch-scope-'));
+  const app=await createApp({databasePath:join(directory,'db.sqlite'),storagePath:join(directory,'files'),internalToken:'scope-test',workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(directory,{recursive:true,force:true});});
+  const stamp='2026-12-05T00:00:00.000Z';
+  for(const identified of [false,true]){
+    const taskId='task-'+identified,runId='run-'+identified;
+    await app.store.createTask({id:taskId,title:'Dispatch scope',requirement:'Keep scope',revision:0,messages:[],createdAt:stamp,updatedAt:stamp,graph:{schemaVersion:2,nodes:[{id:'text',type:'text.template',position:{x:0,y:0},data:{label:'Text',config:{template:'text'}}}],edges:[]}});
+    const {run:parent}=await app.store.admitChat(taskId,{message:'Start',requestId:'start'});await app.store.claimRun(parent.id);
+    await app.store.createRun({id:runId,taskId,operation:'execute',status:'queued',parentRunId:parent.id,goalId:parent.goalId,inputRevision:0,createdAt:stamp,updatedAt:stamp});assert(await app.store.claimRun(runId));
+    if(identified){
+      await app.store.upsertNodeRun({id:'record-'+identified,runId,taskId,nodeId:'text',nodeType:'text.template',definitionVersion:1,status:'unknown',inputs:{},startedAt:stamp});
+      const response=await app.inject({method:'POST',url:`/internal/tasks/${taskId}/runs/${runId}/completion`,headers:{'x-internal-token':'scope-test'},payload:{status:'unknown',message:'Node-scoped result pending'}});
+      assert.equal(response.statusCode,200,response.body);
+    }else await app.store.finishRun(runId,'unknown','Dispatch acknowledgement missing','dispatch_unconfirmed');
+    assert.equal((await app.store.listRuns(taskId)).find(r=>r.id===runId)?.dispatchUnconfirmed,!identified);
+  }
+});
+
 test('node records accept a valid optional execution failure and retain older records',()=>{
   assert.deepEqual(validateNodeRun(record),record);
   assert.deepEqual((validateNodeRun({...record,failure}) as any).failure,failure);

@@ -678,10 +678,11 @@ class AgentRuntime:
             inputs, resources = self._agent_inputs(task_id, run)
             request_review = None
             authoritative = callable(getattr(self.api, 'delivery_report', None))
+            reviewer = self._delivery_reviewer(task_id,run_id) if authoritative else None
             if run.get('deliveryReview'):
                 if not authoritative:
                     raise ValueError('已有成果检查需要权威交付接口，本轮未提交执行')
-                delivery_report = self._delivery_reviewer(task_id, run_id).review(
+                delivery_report = reviewer.review(
                     task_id, run_id, 'user_review', review_mode=run['deliveryReview']['mode'])
             if authoritative:
                 inputs['delivery_report_context'] = build_authoritative_delivery_context(self.api, task_id, run)
@@ -690,12 +691,11 @@ class AgentRuntime:
                 if delivery_report is not None:
                     message += '\n\n平台当前交付报告：\n' + delivery_report_text(delivery_report,run.get('locale'))
                 elif run.get('operation') == 'chat':
-                    reviewer = self._delivery_reviewer(task_id, run_id)
                     request_review = lambda mode=None: reviewer.review(task_id, run_id, 'user_review', review_mode=mode)
             elif callable(getattr(self.api, 'workspace', None)):
                 inputs['delivery_context'] = build_delivery_context(self.api, task_id, run)
             self._emit_conversation_event(task_id, run_id, {'type': 'status', 'text': 'Working on your request' if run.get('locale') == 'en' else '正在处理'})
-            verify_results = (lambda: self._delivery_reviewer(task_id,run_id).review(task_id,run_id)) if authoritative and not run.get('deliveryReview') else None
+            verify_results = (lambda: reviewer.review(task_id,run_id)) if authoritative and not run.get('deliveryReview') else None
             tools = self._tools_v2(task_id, run_id, resources, inputs.get('on_skill_read'), request_review=request_review, verify_results=verify_results)
             if run.get('deliveryReview'):
                 tools = [tool for tool in tools if tool.name.startswith(('read_', 'list_', 'get_', 'find_', 'query_', 'search_', 'view_', 'compare_')) or tool.name in {'update_task_goal', 'ask_user'}]

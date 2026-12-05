@@ -9,6 +9,7 @@ from langchain_core.tools import ToolException
 from agent.execution_preflight import inspect_execution_inputs
 from agent.canvas_tools import build_canvas_tools
 from test_v2 import node, edge, ref
+from agent.v2 import execution_fingerprint, resolve_node_inputs
 
 MODEL='doubao-seedream-4-0-250828'
 constant=lambda value:{'type':'constant','content':value}
@@ -18,8 +19,10 @@ def snapshot(count=20):
     refs=[{'assetId':f'image-{i}','mimeType':'image/png','version':1} for i in range(count)]
     assets=[{'id':item['assetId'],'taskId':'task','mimeType':'image/png','version':1} for item in refs]
     graph={'schemaVersion':2,'nodes':[node('sources','input',{'files':constant(refs)}),node('extract','document.extract',{'files':ref('sources','files')}),node('image','image.generate',{'prompt':constant('Use relevant original material'),'references':ref('extract','files')},{'size':'1024x1024','preserveReference':True})],'edges':[edge('sources','extract'),edge('extract','image')]}
+    config,inputs=resolve_node_inputs(graph['nodes'][1],{'sources':{'files':refs}},{a['id']:a for a in assets},'task')
     return {'task':{'id':'task','revision':3,'graph':graph},'assets':assets,'runs':[],
-            'nodeRuns':[{'id':'extract-record','nodeId':'extract','nodeType':'document.extract','status':'succeeded','outputs':{'files':refs,'text':'source text','data':{}},'stale':False}]}
+            'nodeRuns':[{'id':'extract-record','nodeId':'extract','nodeType':'document.extract','status':'succeeded',
+                         'inputHash':execution_fingerprint(graph['nodes'][1],config,inputs),'outputs':{'files':refs,'text':'source text','data':{}},'stale':False}]}
 
 
 class ExecutionPreflightTests(unittest.TestCase):

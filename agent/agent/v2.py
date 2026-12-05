@@ -22,7 +22,7 @@ from .node_definitions import HANDLERS, get_definition, list_definitions, regist
 from .runtime_control import RunInterrupted
 from .tool_schemas import valid_selector_segment
 from .canvas_execution import validate_reuse_outputs, consumed_image_versions
-from .execution_failure import execution_failure, ProviderRequestRejected
+from .execution_failure import execution_failure, normalize_execution_failure, ProviderRequestRejected
 
 _TEMPLATE = re.compile(r'\{\{\s*([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\s*\}\}')
 _SIZE_PART = r'(?:[1-9][0-9]{0,4}|\{\{\s*[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*\}\})'
@@ -297,8 +297,28 @@ def validate_executable_graph(graph, scope='all', node_id=None, image_model_name
     """Check selected nodes without running tools or submitting paid requests."""
     nodes, order, incoming = selected_order(graph, scope, node_id, target_node_ids, reuse_outputs)
     executable = [key for key in order if not reuse_outputs or key not in reuse_outputs]
-    _validate_execution_nodes(nodes, executable, image_model_name)
+    _validate_execution_nodes(nodes, unconditional_nodes(nodes, order, incoming) & set(executable), image_model_name)
     return nodes, order, incoming
+
+
+def unconditional_nodes(nodes, order, incoming):
+    """Nodes reachable without needing an unexecuted condition's branch value."""
+    opened=set()
+    for ident in order:
+        if not incoming[ident] or any(edge['sourceNodeID'] in opened and nodes[edge['sourceNodeID']]['type']!='condition' for edge in incoming[ident]):
+            opened.add(ident)
+    return opened
+
+
+def execution_fingerprint(node, config, inputs, profile_revision=None):
+    return _digest({'type':node['type'],'version':node.get('definitionVersion',1),'config':config,'inputs':inputs,
+                    **({'modelProfileRevision':profile_revision} if profile_revision else {})})
+
+
+def _operation_text_model(default, inputs):
+    from .model_runtime import active_bundle
+    bundle=active_bundle.get()
+    return (bundle.vision if inputs.get('images') else bundle.model) if bundle is not None else default
 
 
 def _operation_image_model(model, kind):
@@ -398,8 +418,12 @@ def _asset_ref(asset):
 
 def _walk(value, path):
     for part in path:
-        if isinstance(value, dict): value = value[part]
-        elif isinstance(value, list) and part.isdecimal(): value = value[int(part)]
+        if isinstance(value, dict):
+            if part not in value:raise ValueError('Referenced output field is unavailable: '+part)
+            value = value[part]
+        elif isinstance(value, list) and part.isdecimal():
+            if int(part)>=len(value):raise ValueError('Referenced output index is unavailable: '+part)
+            value = value[int(part)]
         else: raise ValueError('Invalid output path')
     return value
 
@@ -427,6 +451,9 @@ def resolve_node_inputs(node, outputs, assets, task_id):
     definition=get_definition(node['type'],node.get('definitionVersion',1))
     data=node.get('data') or {};values=data.get('inputsValues') or {}
     inputs={key:_resolve(value,outputs) for key,value in values.items()}
+    for key in definition['inputSchema'].get('required',[]):
+        if definition['inputSchema']['properties'][key]['extra']['binding']=='inputsValues' and key not in inputs:
+            raise ValueError(f'Missing required input: {node["id"]}.{key}')
     for key,schema in definition['inputSchema']['properties'].items():
         if key not in inputs or schema['extra']['binding']!='inputsValues':continue
         if values[key]['type']=='collection':
@@ -521,7 +548,7 @@ class V2Executor:
                     key for key in order
                     if nodes[key]['type'] == 'condition' and key not in targets and key not in reuse)
             executable = [key for key in order if key in execution_ids and key not in inactive and key not in reuse]
-            _validate_execution_nodes(nodes, executable, self.image_model)
+            _validate_execution_nodes(nodes, unconditional_nodes(nodes, control_order, incoming) & set(executable), self.image_model)
             if canvas_run and any(nodes[key]['type'] in _PAID and key not in targets for key in executable):
                 raise ValueError('画布操作缺少已固定的上游结果，不能隐式重新调用模型。')
         except NodePreflightError as exc:
@@ -594,6 +621,7 @@ class V2Executor:
             definition = get_definition(node['type'], node.get('definitionVersion', 1))
             started = perf_counter()
             record = None
+            self._node_submission = None
             phase = 'validation'
             data = node.get('data') or {}
             config = {**definition['defaults']['config'], **(data.get('config') or {})}
@@ -606,13 +634,11 @@ class V2Executor:
                 purpose = ('vision' if inputs.get('images') else 'main') if node['type'] == 'llm' else (
                     'imageEdit' if node['type'] == 'image.edit' else 'imageGenerate')
                 model_profile = (run.get('modelSnapshot', {}).get('profiles') or {}).get(purpose) if node['type'] in _PAID else None
-                fingerprint = _digest({'type': node['type'], 'version': definition['version'],
-                                       'config': config, 'inputs': inputs,
-                                       **({'modelProfileRevision': model_profile['revision']} if model_profile else {})})
+                fingerprint = execution_fingerprint(node,config,inputs,model_profile['revision'] if model_profile else None)
                 prior = next((old for old in reversed(history) if old.get('nodeId') == node_id and
                               old.get('status') == 'succeeded' and old.get('inputHash') == fingerprint), None)
-                if node['type'] in _PAID and any(old.get('nodeId') == node_id and old.get('status') in {'unknown', 'running'}
-                                                  for old in history):
+                if node['type'] in _PAID and any(old.get('nodeId') == node_id and
+                        (normalize_execution_failure(old,paid=True) or {}).get('recovery')=='verify' for old in history):
                     raise UnknownSubmission('该节点此前的付费请求结果尚未核实，请先核对服务商记录和已保存素材。')
                 if node['type'] in _PAID:
                     self._preflight_paid(node, config, inputs, assets)
@@ -647,6 +673,7 @@ class V2Executor:
                 raise
             except Exception as exc:
                 message = safe_error(exc)['message'][:500]
+                if node['type'] in _PAID and phase=='execution' and self._node_submission=='not_sent':phase='validation'
                 failure=execution_failure(exc,phase=phase,node=node,inputs=inputs,record=record,paid=node['type'] in _PAID)
                 status = 'unknown' if (isinstance(exc, UnknownSubmission) or (record and record.get('outputs')) or
                                       node['type'] in _PAID and failure['recovery']=='verify') else 'failed'
@@ -724,6 +751,7 @@ class V2Executor:
 
     def _execute_builtin(self, node, config, inputs, task_id, assets, record, run):
         kind = node['type']; node_id = node['id']
+        if kind in _PAID:self._node_submission='not_sent'
         if kind == 'input':
             values = dict(inputs)
             values.setdefault('text', '')
@@ -777,6 +805,7 @@ class V2Executor:
             self.ensure_running()
             try:
                 selected_model = self.vision_model if refs and self.vision_model is not None else self.model
+                self._node_submission='unknown'
                 response = selected_model.invoke([HumanMessage(content=content,
                     additional_kwargs={'canvasweave_images': identities} if identities else {})])
             except Exception as exc:
@@ -808,6 +837,7 @@ class V2Executor:
             for index in range(count):
                 self.ensure_running()
                 try:
+                    self._node_submission='unknown'
                     raw = image_model.generate(inputs['prompt'], refs, size=size,
                                                     preserve_reference=config.get('preserveReference', True),
                                                     background_only=False)

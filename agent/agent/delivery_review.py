@@ -188,7 +188,8 @@ def delivery_report_text(report, locale=None):
 
 class AuthoritativeDeliveryMiddleware(AgentMiddleware):
     _execution_tools = {'run_nodes', 'delegate_task', 'steer_agent_task', 'cancel_agent_task',
-                        'select_canvas_image', 'edit_canvas_image', 'patch_workflow', 'bind_input', 'connect_ports'}
+                        'select_canvas_image', 'edit_canvas_image', 'patch_workflow', 'bind_input', 'connect_ports',
+                        'verify_current_results'}
 
     def __init__(self, context, review_only=False, recovery_context=None, emit=None, locale=None):
         self.context = context
@@ -210,6 +211,10 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                                name=name, tool_call_id=call['id'], status='error')
         if name == 'request_delivery_review':
             self.review_only = True
+        if self.review_only and name=='update_task_goal':
+            args=call.get('args') or {}
+            if set(args)-{'status'} or args.get('status','active') not in {'waiting_user','completed','deliverable'}:
+                return ToolMessage(content='DELIVERY_REVIEW_ONLY: Review may update its status, not the goal, plan, constraints or acceptance criteria.',name=name,tool_call_id=call['id'],status='error')
         completion = name == 'update_task_goal' and call.get('args', {}).get('status') in {'completed', 'deliverable'}
         result = handler(request)
         if name == 'request_delivery_review' and isinstance(result, ToolMessage) and result.status != 'error':
@@ -217,9 +222,24 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
         if completion:
             report = self.context(True)
             rejected_delivery = isinstance(result, ToolMessage) and 'DELIVERY_NOT_READY' in str(result.content)
-            if report and (report['acceptanceRevision'] is not None or rejected_delivery or self.delivery_scope):
+            if report and (report.get('acceptanceRevision') is not None or rejected_delivery or self.delivery_scope):
                 self.delivery_scope = True
         return result
+
+    def _facts_reply(self,message,report,recovery,stopped=False):
+        lines=[]
+        if stopped:
+            lines.append('Automatic recovery made no further progress. The task remains incomplete; saved results are preserved.' if self.locale=='en'
+                         else '自动恢复未取得新的进展，任务尚未完成；已保留现有结果。')
+        if report:lines.append(delivery_report_text(report,self.locale))
+        elif recovery.get('pending'):
+            lines.append('Work is queued or running.' if self.locale=='en' else '任务仍在排队或执行中。')
+        for problem in recovery.get('failures') or []:
+            if problem.get('message'):lines.append(problem['message'])
+        for question in recovery.get('questions') or []:
+            if question.get('text'):lines.append(question['text'])
+        if not lines:lines.append('The task is not verified complete.' if self.locale=='en' else '当前任务尚未验证完成。')
+        return {'messages':[message.model_copy(update={'content':'\n'.join(dict.fromkeys(lines))})]}
 
     @hook_config(can_jump_to=['model'])
     def after_model(self, state, runtime):
@@ -248,15 +268,11 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                              if self.locale=='en' else '当前任务尚未验证完成。根据实际失败诊断原因，使用正常工具或专家，在原用户目标和约束内修正计划或输入；保留成功结果，校验后只续跑受影响步骤。提交结果未知时先核实，不重复收费执行。缺少必要决定或配置时用 ask_user 保存具体问题；仍有工作等待时等待。不得降低验收标准或声称完成。')
                 if self.emit:self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
                 return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
-            stopped=('Automatic recovery made no further progress. The task remains incomplete; saved results are preserved.' if self.locale=='en'
-                     else '自动恢复未取得新的进展，任务尚未完成；已保留现有结果。')
-            text=stopped+'\n\n'+str(message.content)
-            if report:text+='\n'+delivery_report_text(report,self.locale)
-            return {'messages':[message.model_copy(update={'content':text})]}
+            return self._facts_reply(message,report,recovery,stopped=True)
         if report:
-            # Keep the actual explanation/question; attach authoritative status
-            # instead of replacing the user's only visible diagnosis.
+            if report['status']!='ready':return self._facts_reply(message,report,recovery)
             return {'messages':[message.model_copy(update={'content':str(message.content)+'\n\n'+delivery_report_text(report,self.locale)})]}
+        if waiting or self.review_only:return self._facts_reply(message,report,recovery)
         return None
 
 
