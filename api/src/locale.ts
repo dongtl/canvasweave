@@ -46,6 +46,8 @@ const messages:Record<string,string>={
   MODEL_GATEWAY_UNVERIFIED:'Image requests require a gateway route configured for one submission without retries or fallbacks.',
   MODEL_SNAPSHOT_REQUIRED:'The original run has no model snapshot. Start an explicit new task to use current model choices.',
   MODEL_CONNECTION_CHANGED:'The captured model connection changed. Restore it or explicitly start a new task.',
+  MODEL_CONNECTION_INVALID:'Check the endpoint, model IDs, credential and capabilities. No model request was sent.',
+  MODEL_CONNECTION_CONFLICT:'This registration ID was used with different details. Check the saved connections.',
   MODEL_CHECK_INVALID:'Select a registered profile, capability and explicit call budget for this check.',
   MODEL_CHECK_NOT_FOUND:'This model check is unavailable. Refresh the check history.',
   MODEL_ORIGIN_FORBIDDEN:'Change model settings from this application’s own page.',

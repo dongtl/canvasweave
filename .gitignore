@@ -66,6 +66,8 @@ desktop.ini
 /release/
 /agent/config/
 /api/deploy/bifrost.local.json
+model-connections.local.json
+.model-connections.local.*.tmp
 
 # Public example files only
 !/agent/.env.example

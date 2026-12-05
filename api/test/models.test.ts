@@ -54,7 +54,8 @@ async function fixture(t:test.TestContext){
     capabilities:id.startsWith('image')?{generate:'supported',edit:'supported',references:'supported',maxReferenceImages:3,supportedSizes:['1024x1024']}:
       {tools:'supported',vision:'supported'},capabilitySource:'administrator',available:true}));
   const catalog={schemaVersion:1,revision:'a'.repeat(64),profiles,defaults:{main:'main-a',vision:'follow_main',imageGenerate:'image-a',imageEdit:'follow_image_generate'},legacy:false,managerUrl:null};
-  const state={catalog,resolveCalls:0,checkCalls:0,unavailable:false,leak:false,unsafeCheck:false};
+  const state={catalog,resolveCalls:0,checkCalls:0,registrationCalls:0,unavailable:false,leak:false,unsafeCheck:false,
+    unsafeRegistration:undefined as 'credential'|'capabilities'|undefined,registrationConflict:false};
   const agent=createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
     if(req.headers['x-internal-token']!=='fixture-internal'){res.writeHead(401);res.end('{}');return;}
@@ -64,6 +65,19 @@ async function fixture(t:test.TestContext){
     let raw='';for await(const chunk of req)raw+=chunk;
     const input=JSON.parse(raw||'{}');
     if(req.url==='/v1/models/check'){state.checkCalls++;res.end(JSON.stringify({status:'succeeded',calls:input.live?(input.capability==='tools'?2:1):0,evidence:'protocol_response',...(state.unsafeCheck?{receipt:{apiKey:'should-never-enter-check-history'}}:{})}));return;}
+    if(req.url==='/v1/models/connections'){
+      state.registrationCalls++;
+      if(state.registrationConflict){res.writeHead(409);res.end(JSON.stringify({code:'MODEL_CONNECTION_CONFLICT',message:input.apiKey}));return;}
+      if(input.apiKey!=='synthetic-connection-at-api'||input.chatModel!=='team-chat'||'unexpected' in input){
+        res.writeHead(400);res.end(JSON.stringify({code:'MODEL_CONNECTION_INVALID',message:input.apiKey}));return;
+      }
+      const added={...profiles[0],id:'new-main',label:input.label,model:input.chatModel};
+      const next={...state.catalog,revision:'b'.repeat(64),profiles:[...state.catalog.profiles,added]};
+      if(!state.unsafeRegistration)state.catalog=next;
+      const returned=state.unsafeRegistration==='credential'?{...added,label:`echoed ${input.apiKey}`}:
+        state.unsafeRegistration==='capabilities'?{...added,capabilities:{tools:{apiKey:'different-synthetic-key'}}}:added;
+      res.end(JSON.stringify({catalog:{...next,profiles:[...next.profiles.slice(0,-1),returned]},profiles:{main:added.id}}));return;
+    }
     if(req.url!=='/v1/models/resolve'){res.writeHead(404);res.end('{}');return;}
     state.resolveCalls++;
     if(input.expectedRevision&&input.expectedRevision!==catalog.revision){res.writeHead(409);res.end(JSON.stringify({code:'MODEL_CATALOG_CHANGED'}));return;}
@@ -87,6 +101,49 @@ async function fixture(t:test.TestContext){
   const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'Test model routing'}})).json();
   return {app,task,state,models:new ModelService(`http://127.0.0.1:${address.port}`,'fixture-internal')};
 }
+
+const registration={requestId:'connection-request',label:'Team model',provider:'openai',mode:'direct',
+  baseUrl:'https://provider.example/v1',apiKey:'synthetic-connection-at-api',chatModel:'team-chat'};
+
+test('model connection creation returns the registered profiles without changing settings or probing the model',async t=>{
+  const {app,state}=await fixture(t);
+  const initial=(await app.inject('/api/model-settings')).json();
+  const response=await app.inject({method:'POST',url:'/api/model-connections',headers:{host:'workbench.invalid',origin:'http://workbench.invalid'},payload:registration});
+  assert.equal(response.statusCode,200);
+  assert.deepEqual(response.json().profiles,{main:'new-main'});
+  assert.equal(response.json().catalog.profiles.find((p:any)=>p.id==='new-main').model,'team-chat');
+  assert.ok(!response.body.includes(registration.apiKey));
+  const after=(await app.inject('/api/model-settings')).json();
+  assert.deepEqual(after.bindings,initial.bindings);assert.equal(after.version,initial.version);
+  assert.equal(state.registrationCalls,1);assert.equal(state.resolveCalls,0);assert.equal(state.checkCalls,0);
+});
+
+test('model connection creation rejects other origins, unknown fields and invalid credential placement before forwarding',async t=>{
+  const {app,state}=await fixture(t);
+  const send=(payload:unknown,origin='http://workbench.invalid')=>
+    app.inject({method:'POST',url:'/api/model-connections',headers:{host:'workbench.invalid',origin},payload:payload as object});
+  assert.equal((await send(registration,'https://other.invalid')).statusCode,403);
+  assert.equal((await send(registration,'http://workbench.invalid:8080')).statusCode,403);
+  for(const payload of [{...registration,unexpected:registration.apiKey}, {...registration,baseUrl:'https://user:password@provider.example/v1'},
+    {...registration,baseUrl:'https://provider.example/v1?'}, {...registration,label:`Credential ${registration.apiKey}`},
+    {...registration,label:'An embedded pk7 value',apiKey:'pk7'}, {...registration,vision:'yes'}, {...registration,chatModel:['team-chat']}]){
+    const response=await send(payload);
+    assert.equal(response.statusCode,400);assert.ok(!response.body.includes(registration.apiKey));
+  }
+  assert.equal(state.registrationCalls,0);
+});
+
+test('model connection creation drops credential-bearing upstream responses and conflict details',async t=>{
+  const {app,state}=await fixture(t);
+  const send=()=>app.inject({method:'POST',url:'/api/model-connections',payload:registration});
+  state.unsafeRegistration='credential';
+  const invalid=await send();assert.equal(invalid.statusCode,503);assert.ok(!invalid.body.includes(registration.apiKey));
+  state.unsafeRegistration='capabilities';
+  const malformed=await send();assert.equal(malformed.statusCode,503);assert.ok(!malformed.body.includes('different-synthetic-key'));
+  state.registrationConflict=true;
+  const conflict=await send();assert.equal(conflict.statusCode,409);assert.equal(conflict.json().error.code,'MODEL_CONNECTION_CONFLICT');
+  assert.ok(!conflict.body.includes(registration.apiKey));
+});
 
 test('production app exposes credential-free model settings and saves choices with version CAS',async t=>{
   const {app,state}=await fixture(t);

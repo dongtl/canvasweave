@@ -72,6 +72,7 @@ export class Store {
   private requireModels(){if(!this.models)throw new ApiError(503,'MODEL_SERVICE_UNAVAILABLE','模型设置需要 Agent 服务');return this.models;}
   async modelSettings(){const models=this.requireModels();return this.db.transaction(db=>models.settings(db));}
   async saveModelSettings(input:unknown){const models=this.requireModels();return this.db.transaction(db=>models.save(db,input));}
+  async registerModelConnection(input:unknown){return this.requireModels().registerConnection(input);}
   async modelCheck(id:string):Promise<ModelCheck|undefined>{const row=await this.db.one(`SELECT body FROM ${this.db.table('media_workflow_model_checks')} WHERE id=?`,[id]);return row?JSON.parse(row.body):undefined;}
   async checkModel(input:unknown){
     const models=this.requireModels();const started=await this.db.transaction(db=>models.beginCheck(db,input));

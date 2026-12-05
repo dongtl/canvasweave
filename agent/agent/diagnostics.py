@@ -22,6 +22,7 @@ _listener = None
 _handlers = []
 _queue_handler = None
 _known_secrets = ()
+_model_redactor = None
 _resource_fields = {'skillId', 'resourceVersion', 'contentHash', 'offset', 'length', 'unit', 'generationMode'}
 _tool_count_fields = {'attempt', 'invalidCallCount', 'validCallCount'}
 _identity = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -33,6 +34,9 @@ _relative_query = re.compile(r'(?<![A-Za-z0-9])(/[A-Za-z0-9_./%-]+\?)[^\s"\'<>]+
 
 def redact(value):
     text = str(value)
+    redactor = _model_redactor
+    if redactor is not None:
+        text = redactor(text)
     for secret in _known_secrets:
         text = text.replace(secret, '[REDACTED]')
     text = _named_secret.sub(lambda m: m.group(1) + '=[REDACTED]', text)
@@ -117,10 +121,11 @@ class _BoundedQueueHandler(QueueHandler):
                     'message': 'Diagnostic records dropped', 'dropped': self.dropped}) + '\n')
 
 
-def configure_logging(level='info', directory='logs', max_bytes=10485760, backup_count=5, secrets=()):
-    global _listener, _handlers, _queue_handler, _known_secrets
+def configure_logging(level='info', directory='logs', max_bytes=10485760, backup_count=5, secrets=(), model_redactor=None):
+    global _listener, _handlers, _queue_handler, _known_secrets, _model_redactor
     close_logging()
     _known_secrets = tuple(s for s in secrets if isinstance(s, str) and s)
+    _model_redactor = model_redactor
     path = Path(directory)
     console = logging.StreamHandler(sys.stdout)
     _handlers = [console]
@@ -148,7 +153,7 @@ def configure_logging(level='info', directory='logs', max_bytes=10485760, backup
 
 
 def close_logging():
-    global _listener, _handlers, _queue_handler, _known_secrets
+    global _listener, _handlers, _queue_handler, _known_secrets, _model_redactor
     if _listener:
         # QueueListener.stop() uses put_nowait for its sentinel. Reserve room
         # when a burst has filled the bounded queue so shutdown still flushes.
@@ -169,6 +174,7 @@ def close_logging():
         handler.close()
     _handlers = []
     _known_secrets = ()
+    _model_redactor = None
 
 
 def event(name, message, *, level='info', error=None, duration_ms=None, **fields):

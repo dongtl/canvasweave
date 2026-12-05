@@ -1,6 +1,7 @@
 """FastAPI entry point for the internal Agent service."""
 from contextlib import asynccontextmanager
 import asyncio
+import json
 import os
 import httpx
 from pathlib import Path
@@ -15,7 +16,7 @@ from .runtime import AgentRuntime
 from .diagnostics import configure_logging, close_logging, event, request_context, request_id
 from .node_definitions import list_definitions
 from .agent_resources import ResourceConflict, ResourceDependencyError
-from .models import ModelConfigurationError
+from .models import ModelConfigurationError, ModelRegistry
 
 
 class ExecuteRequest(BaseModel):
@@ -29,6 +30,11 @@ class ExecuteRequest(BaseModel):
 _runtime = None
 
 
+def _redact_configured_models(text):
+    registry = getattr(_runtime, 'models', None)
+    return registry.redact(text) if isinstance(registry, ModelRegistry) else text
+
+
 @asynccontextmanager
 async def lifespan(_app):
     global _runtime
@@ -40,7 +46,7 @@ async def lifespan(_app):
     try:
         settings = load_settings()
         configure_logging(settings.log_level, settings.log_dir, settings.log_max_bytes,
-                          settings.log_backup_count, secrets=settings.log_secrets)
+                          settings.log_backup_count, secrets=settings.log_secrets, model_redactor=_redact_configured_models)
         event('service.starting', 'Agent startup', operation='sqlite')
         _runtime = AgentRuntime(settings)
         event('service.ready', 'Agent ready')
@@ -119,7 +125,8 @@ def resource_runtime(token):
 
 @app.exception_handler(ModelConfigurationError)
 async def model_configuration_error(_request, error):
-    status = 409 if error.code in {'MODEL_CATALOG_CHANGED', 'MODEL_CONNECTION_CHANGED'} else 400
+    status = 409 if error.code in {'MODEL_CATALOG_CHANGED', 'MODEL_CONNECTION_CHANGED', 'MODEL_CONNECTION_CONFLICT'} else (
+        503 if error.code == 'MODEL_CONNECTION_STORE_UNAVAILABLE' else 400)
     return JSONResponse(status_code=status, content={'code': error.code, 'message': str(error),
                         'purpose': error.purpose, 'submission': error.submission})
 
@@ -127,6 +134,21 @@ async def model_configuration_error(_request, error):
 @app.get('/v1/models')
 def model_catalog(x_internal_token: str | None = Header(default=None)):
     return resource_runtime(x_internal_token).models.catalog()
+
+
+@app.post('/v1/models/connections')
+async def register_model_connection(request: Request, x_internal_token: str | None = Header(default=None)):
+    registry = resource_runtime(x_internal_token).models
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 64 * 1024:
+                raise ValueError('Registration body is oversized')
+            body.extend(chunk)
+        fields = json.loads(body)
+    except (ValueError, RecursionError, UnicodeError):
+        raise ModelConfigurationError('Model connection details are invalid', code='MODEL_CONNECTION_INVALID') from None
+    return await asyncio.to_thread(registry.register_connection, fields)
 
 
 @app.post('/v1/models/resolve')

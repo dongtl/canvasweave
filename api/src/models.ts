@@ -8,15 +8,74 @@ import {request as httpRequest} from 'undici';
 export const modelPurposes:ModelPurpose[]=['main','vision','imageGenerate','imageEdit'];
 const profileKeys=new Set(['id','label','connectionId','connectionRevision','provider','mode','baseUrl','gateway','model','apiFlavor','revision','capabilitySource','capabilities','available']);
 const snapshotKeys=new Set(['schemaVersion','id','localOnly','catalogRevision','bindingVersion','bindings','profiles']);
+const gatewayKeys=new Set(['type','version','singleSubmission']);
+const connectionFields=['requestId','label','provider','mode','baseUrl','apiKey','chatModel','imageModel','chatApiFlavor','imageApiFlavor',
+  'vision','imageReferences','imageEdit','maxReferenceImages','gateway'];
+const chatFlavors=['chat_completions','responses','gemini_generate_content'];
+const imageFlavors=['ark_images','openai_images','gemini_generate_content','gemini_interactions'];
+const capabilityFlags=new Set(['tools','vision','generate','edit','references','mask','structuredOutput']);
+const capabilityLimits=new Set(['maxReferenceImages','maxInputImages','maxImageBytes','maxPixels','contextWindowTokens','maxInputTokens','maxOutputTokens']);
 const hex=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const unavailable=()=>new ApiError(503,'MODEL_SERVICE_UNAVAILABLE','模型服务暂不可用，请检查 Agent 后重试；本次尚未提交模型任务。');
+const invalidConnection=()=>new ApiError(400,'MODEL_CONNECTION_INVALID','请检查连接地址、型号、密钥和能力设置；本次未提交模型任务。');
+const connectionConflict=()=>new ApiError(409,'MODEL_CONNECTION_CONFLICT','该注册请求已用于不同内容，请检查已保存的连接。');
 const purposeForCheck={tools:'main',vision:'vision',generate:'imageGenerate',references:'imageGenerate',edit:'imageEdit'} as const;
 export const localModelSnapshot=():ModelSelectionSnapshot=>({schemaVersion:1,id:'local',localOnly:true,bindings:{},profiles:{}});
 
 function safeUrl(value:unknown):boolean{
   if(typeof value!=='string'||value.length>2048)return false;
   try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash;}catch{return false;}
+}
+function connectionText(value:unknown,max:number,noSpace=false):value is string{
+  return typeof value==='string'&&value.length>=1&&value.length<=max&&value===value.trim()&&
+    !/[\u0000-\u001F\u007F\uD800-\uDFFF]/u.test(value)&&(!noSpace||!/\s/u.test(value));
+}
+function registrationUrl(value:unknown):boolean{
+  if(!connectionText(value,2048,true)||!/^https?:\/\/[^/]/i.test(value)||/[?#\\]/.test(value)||!safeUrl(value))return false;
+  const url=new URL(value);
+  return url.port!=='0'&&!value.split('/')[2].includes('@');
+}
+function validGateway(value:unknown):value is Record<string,unknown>{
+  return object(value)&&Object.keys(value).every(key=>gatewayKeys.has(key)&&
+    (key==='singleSubmission'?typeof value[key]==='boolean':typeof value[key]==='string'&&value[key].length<=100));
+}
+function includesCredential(value:unknown,key:string,strict=false):boolean{
+  if(typeof value==='string'){
+    let decoded=value;
+    try{decoded=decodeURIComponent(value);}catch{/* A URI escape can be an ordinary model name. */}
+    return [value,decoded].some(text=>text===key||(strict||key.length>=8)&&text.includes(key));
+  }
+  if(Array.isArray(value))return value.some(item=>includesCredential(item,key,strict));
+  return object(value)&&Object.entries(value).some(([name,item])=>includesCredential(name,key,strict)||includesCredential(item,key,strict));
+}
+function connectionRequest(input:unknown):Record<string,unknown>&{apiKey:string}{
+  if(!object(input)||Object.keys(input).some(field=>!connectionFields.includes(field))||
+    !connectionText(input.requestId,128,true)||!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(input.requestId)||
+    !connectionText(input.label,200)||!connectionText(input.apiKey,4096,true)||!registrationUrl(input.baseUrl)||
+    !['volcengine','openai','gemini','openai_compatible'].some(provider=>provider===input.provider)||
+    !['direct','gateway'].some(mode=>mode===input.mode))throw invalidConnection();
+  const {apiKey,...fields}=input;
+  if((input.chatModel===undefined&&input.imageModel===undefined)||
+    [input.chatModel,input.imageModel].some(model=>model!==undefined&&!connectionText(model,200,true))||
+    (input.chatApiFlavor!==undefined&&!chatFlavors.some(flavor=>flavor===input.chatApiFlavor))||
+    (input.imageApiFlavor!==undefined&&!imageFlavors.some(flavor=>flavor===input.imageApiFlavor))||
+    [input.vision,input.imageReferences,input.imageEdit].some(flag=>flag!==undefined&&typeof flag!=='boolean')||
+    (input.maxReferenceImages!==undefined&&(!Number.isSafeInteger(input.maxReferenceImages)||Number(input.maxReferenceImages)<1||Number(input.maxReferenceImages)>100))||
+    (input.gateway!==undefined&&(!validGateway(input.gateway)||input.mode==='direct'&&Object.keys(input.gateway).length>0))||
+    (input.chatModel===undefined&&(input.chatApiFlavor!==undefined||input.vision!==undefined))||
+    (input.imageModel===undefined&&[input.imageApiFlavor,input.imageReferences,input.imageEdit,input.maxReferenceImages].some(value=>value!==undefined)))throw invalidConnection();
+  const userFields=[input.requestId,input.label,input.baseUrl,input.chatModel,input.imageModel,...Object.values(input.gateway??{})];
+  if(includesCredential(userFields,apiKey,true)||includesCredential(fields,apiKey))throw invalidConnection();
+  return {...fields,apiKey};
+}
+function validCapabilities(value:unknown):boolean{
+  return object(value)&&Object.entries(value).every(([name,item])=>{
+    if(capabilityFlags.has(name))return item==='supported'||item==='unsupported'||item==='unknown';
+    if(capabilityLimits.has(name))return typeof item==='number'&&Number.isInteger(item)&&item>=1&&item<=1_000_000_000;
+    return name==='supportedSizes'&&Array.isArray(item)&&item.length>=1&&item.length<=100&&item.every(size=>
+      typeof size==='string'&&/^(?:[1-9]\d{0,4}x[1-9]\d{0,4}|1K|1\.5K|2K|3K|4K|auto)$/.test(size));
+  });
 }
 function validBindings(value:unknown):value is ModelBindings{
   return object(value)&&Object.keys(value).every(p=>modelPurposes.includes(p as ModelPurpose))&&
@@ -26,8 +85,7 @@ function validProfile(value:unknown,withAvailability=false):value is ModelProfil
   return object(value)&&Object.keys(value).every(k=>profileKeys.has(k))&&
     ['id','label','connectionId','provider','model','apiFlavor','capabilitySource'].every(k=>nonempty(value[k],200))&&
     hex(value.connectionRevision)&&hex(value.revision)&&['direct','gateway'].includes(String(value.mode))&&safeUrl(value.baseUrl)&&
-    object(value.gateway)&&Object.keys(value.gateway).every(k=>['type','version','singleSubmission'].includes(k))&&object(value.capabilities)&&
-    Object.keys(value.capabilities).every(k=>['tools','vision','generate','edit','references','mask','structuredOutput','maxReferenceImages','maxInputImages','maxImageBytes','maxPixels','contextWindowTokens','maxInputTokens','maxOutputTokens','supportedSizes'].includes(k))&&
+    validGateway(value.gateway)&&validCapabilities(value.capabilities)&&
     (!withAvailability||typeof value.available==='boolean');
 }
 function validSnapshot(value:unknown):value is ModelSelectionSnapshot{
@@ -105,8 +163,11 @@ export class ModelService{
       if(response.statusCode>=300&&response.statusCode<400)throw unavailable();
       const result=JSON.parse(text);
       if(response.statusCode<200||response.statusCode>=300){
-        const allowed=['MODEL_CATALOG_CHANGED','MODEL_SELECTION_INVALID','MODEL_UNAVAILABLE','MODEL_CAPABILITY_UNAVAILABLE','MODEL_GATEWAY_UNVERIFIED'];
+        const allowed=['MODEL_CATALOG_CHANGED','MODEL_SELECTION_INVALID','MODEL_UNAVAILABLE','MODEL_CAPABILITY_UNAVAILABLE','MODEL_GATEWAY_UNVERIFIED',
+          'MODEL_CONNECTION_INVALID','MODEL_CONNECTION_CONFLICT'];
         const code=object(result)&&allowed.includes(String(result.code))?String(result.code):'MODEL_SERVICE_UNAVAILABLE';
+        if(code==='MODEL_CONNECTION_INVALID')throw invalidConnection();
+        if(code==='MODEL_CONNECTION_CONFLICT')throw connectionConflict();
         throw new ApiError(response.statusCode===409?409:response.statusCode>=500?503:400,code,
           code==='MODEL_CATALOG_CHANGED'?'模型目录已变化，请重新加载后确认选择。':'所选模型配置或能力不可用，请检查模型设置；本次未提交模型任务。');
       }
@@ -114,6 +175,23 @@ export class ModelService{
     }catch(error){if(error instanceof ApiError)throw error;throw unavailable();}
   }
   async catalog():Promise<ModelCatalog>{return publicCatalog(await this.request('/v1/models'));}
+  async registerConnection(input:unknown):Promise<{catalog:ModelCatalog;profiles:{main?:string;imageGenerate?:string}}>{
+    const fields=connectionRequest(input);
+    const result:unknown=await this.request('/v1/models/connections',fields);
+    if(!object(result)||Object.keys(result).some(key=>!['catalog','profiles'].includes(key))||!object(result.profiles)||
+      includesCredential(result,fields.apiKey))throw unavailable();
+    const catalog=publicCatalog(result.catalog);
+    const expected:Record<string,unknown>={main:fields.chatModel,imageGenerate:fields.imageModel};
+    const profiles:Record<string,string>={};
+    if(Object.keys(result.profiles).some(purpose=>!Object.hasOwn(expected,purpose)))throw unavailable();
+    for(const [purpose,model] of Object.entries(expected)){
+      const id=result.profiles[purpose];
+      if(model===undefined&&id===undefined)continue;
+      if(!nonempty(id,128)||!catalog.profiles.some(profile=>profile.id===id&&profile.model===model&&profile.available))throw unavailable();
+      profiles[purpose]=id;
+    }
+    return {catalog,profiles};
+  }
   private async preferences(db:Db):Promise<{version:number;bindings:ModelBindings}|undefined>{
     const row=await db.one(`SELECT version,body FROM ${db.table('media_workflow_model_settings')} WHERE id=1`);
     return row?{version:Number(row.version),bindings:JSON.parse(row.body)}:undefined;
