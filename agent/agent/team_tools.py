@@ -107,7 +107,8 @@ def _call(action):
 
 
 def build_team_tools(api, task_id: str, run_id: str, catalog,
-                     emit: Callable, ensure_running: Callable, *, request_review: Callable | None = None):
+                     emit: Callable, ensure_running: Callable, *, request_review: Callable | None = None,
+                     verify_results: Callable | None = None):
     @tool
     def list_agent_roles() -> str:
         """List registered specialist roles. Choose by actual capabilities, not invented role names."""
@@ -199,6 +200,12 @@ def build_team_tools(api, task_id: str, run_id: str, catalog,
         return _json(_call(request_review if mode is None else lambda: request_review(mode)))
 
     @tool
+    def verify_current_results() -> str:
+        """Verify existing outputs for this authorised creation task using the current acceptance plan. Reuses the platform's idempotent review session; does not generate images or change acceptance. After findings, normal correction tools remain available. Explicit user-only rereviews use request_delivery_review instead."""
+        ensure_running()
+        return _json(_call(verify_results))
+
+    @tool
     def ask_user(question: str, runtime: ToolRuntime, options: list[str] | None = None,
                  node_ids: list[str] | None = None) -> str:
         """Persist one blocking question when a necessary decision cannot be inferred.
@@ -221,6 +228,8 @@ def build_team_tools(api, task_id: str, run_id: str, catalog,
         tools.append(read_delivery_status)
     if request_review is not None:
         tools.append(request_delivery_review)
+    if verify_results is not None:
+        tools.append(verify_current_results)
     for item in tools:
         item.handle_tool_error = True
         item.handle_validation_error = '参数格式不正确，请按工具字段重新组织。'

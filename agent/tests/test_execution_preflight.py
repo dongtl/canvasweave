@@ -1,6 +1,7 @@
 import copy
 import json
 import unittest
+import httpx
 from types import SimpleNamespace
 
 from langchain_core.tools import ToolException
@@ -22,6 +23,20 @@ def snapshot(count=20):
 
 
 class ExecutionPreflightTests(unittest.TestCase):
+    def test_admission_race_with_unknown_dispatch_returns_feedback_instead_of_aborting_sdk(self):
+        snap=snapshot(1)
+        class API:
+            def snapshot(self,_):return copy.deepcopy(snap)
+            def submit_run(self,*args,**kwargs):
+                req=httpx.Request('POST','http://synthetic/runs')
+                response=httpx.Response(409,request=req,json={'error':{'code':'EXECUTION_UNCONFIRMED'}})
+                raise httpx.HTTPStatusError('Rejected',request=req,response=response)
+        tools={t.name:t for t in build_canvas_tools(API(),'task','parent',lambda _:None,lambda:None,image_model_id=MODEL)}
+        with self.assertRaises(ToolException) as caught:tools['run_nodes'].func(3,SimpleNamespace(tool_call_id='racing'))
+        data=json.loads(str(caught.exception))
+        self.assertFalse(data['submitted'])
+        self.assertEqual(data['failures'][0]['recovery'],'verify')
+
     def test_resolved_upstream_cardinality_is_reported_without_a_model_call(self):
         result=inspect_execution_inputs(snapshot(),image_model_name=MODEL)
         self.assertEqual(result['failures'][0]['nodeId'],'image')

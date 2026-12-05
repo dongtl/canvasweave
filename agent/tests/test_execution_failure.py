@@ -13,6 +13,20 @@ from test_v2 import Business, node
 
 
 class ExecutionFailureTests(unittest.TestCase):
+    def test_definite_text_provider_rejection_keeps_diagnostic_metadata_instead_of_unknown(self):
+        business=Business()
+        class Model:
+            def invoke(self,_):
+                request=httpx.Request('POST','https://synthetic.example/chat')
+                response=httpx.Response(400,request=request)
+                raise httpx.HTTPStatusError('Rejected',request=request,response=response)
+        graph={'schemaVersion':2,'nodes':[node('text','llm',{'prompt':{'type':'constant','content':'Test'}})],'edges':[]}
+        result=V2Executor(business,model=Model()).run({'run':{'id':'run','taskId':'task','operation':'execute'},'task':{'id':'task','graph':graph},'assets':[]})
+        self.assertEqual(result['status'],'failed')
+        self.assertEqual(result['failure']['category'],'provider')
+        self.assertEqual(result['failure']['recovery'],'diagnose')
+        self.assertEqual(result['failure']['submission'],'sent')
+
     def test_definite_provider_rejection_is_diagnosable_but_not_an_unknown_submission(self):
         result=execution_failure(ImageRequestRejected(400,'InvalidParameter','size'),phase='execution',paid=True,record={'modelReceipt':{'submission':'sent'}})
         self.assertEqual(result['category'],'provider')

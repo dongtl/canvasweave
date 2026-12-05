@@ -117,3 +117,9 @@ Queued, running, generated, and reviewed are distinct states. An accepted reques
 Stopping prevents new automatic work within the task. An external model call already in progress may need to finish; stopping cannot promise to recall a submitted provider request or reverse its charge. Do not automatically resubmit a paid request whose result is unknown.
 
 Files, versions, and run records are stored locally. Selecting images, inspecting history, and reviewing an update plan do not start generation. Model features can send relevant text and selected images to the configured provider; local storage does not make them offline.
+
+## Continue after a failure
+
+Conversation tasks return input and local-processing failures to the assistant with their phase, affected node and saved results. The assistant can use existing tools and diagnostic specialists to correct inputs or plans within your original goal, validate, continue and verify the actual outputs. Successful results are reused when inputs and versions match. Recovery does not delete materials, take the first few images, weaken acceptance criteria or switch models to hide an error.
+
+An uncertain submission is checked before another paid request. Missing decisions, access or configuration become a specific saved question. Repeated lack of progress is reported as incomplete. Explicit review-only requests and stopping still prevent automatic creation. This mechanism enables recovery; it does not guarantee the model can solve every problem.

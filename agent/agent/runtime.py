@@ -443,7 +443,7 @@ class AgentRuntime:
         return DeliveryReviewer(self.api, review_model,
             lambda: self._ensure_running(run_id), lambda item: self._emit_conversation_event(task_id, run_id, item))
 
-    def _tools_v2(self, task_id: str, run_id: str, resources=None, on_skill_read=None, *, request_review=None):
+    def _tools_v2(self, task_id: str, run_id: str, resources=None, on_skill_read=None, *, request_review=None, verify_results=None):
         tools = build_canvas_tools(
             self.api, task_id, run_id,
             lambda item: self._emit_conversation_event(task_id, run_id, item),
@@ -458,7 +458,7 @@ class AgentRuntime:
             ensure = lambda: self._ensure_running(run_id)
             tools += build_workspace_tools(self.api, task_id, run_id, emit, ensure)
             tools += build_team_tools(self.api, task_id, run_id, self.agent_resources, emit, ensure,
-                                      request_review=request_review)
+                                      request_review=request_review, verify_results=verify_results)
             tools = [item for item in tools if item.name != 'query_available_skills']
             tools += build_resource_tools(self.agent_resources, ensure, on_read=on_skill_read, pinned_snapshot=resources)
         return tools
@@ -695,7 +695,8 @@ class AgentRuntime:
             elif callable(getattr(self.api, 'workspace', None)):
                 inputs['delivery_context'] = build_delivery_context(self.api, task_id, run)
             self._emit_conversation_event(task_id, run_id, {'type': 'status', 'text': 'Working on your request' if run.get('locale') == 'en' else '正在处理'})
-            tools = self._tools_v2(task_id, run_id, resources, inputs.get('on_skill_read'), request_review=request_review)
+            verify_results = (lambda: self._delivery_reviewer(task_id,run_id).review(task_id,run_id)) if authoritative and not run.get('deliveryReview') else None
+            tools = self._tools_v2(task_id, run_id, resources, inputs.get('on_skill_read'), request_review=request_review, verify_results=verify_results)
             if run.get('deliveryReview'):
                 tools = [tool for tool in tools if tool.name.startswith(('read_', 'list_', 'get_', 'find_', 'query_', 'search_', 'view_', 'compare_')) or tool.name in {'update_task_goal', 'ask_user'}]
             response = self.conversation.respond(

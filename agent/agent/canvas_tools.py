@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from typing import Callable
 
@@ -414,7 +415,15 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
                 event('tool.rejected', 'Run request identity conflict', level='warning',
                       operation='run_nodes', status='idempotency_conflict')
                 raise ToolException('This tool call already submitted a different run. Read latest task runs; do not resubmit automatically.') from None
-            raise
+            # An authoritative admission rejection can race our snapshot. Feed
+            # it back to the SDK; an unknown earlier dispatch remains a fence.
+            uncertain=code in {'EXECUTION_UNCONFIRMED','EDIT_UNRESOLVED'}
+            raise ToolException(json.dumps({'submitted':False,'status':'needs_verification' if uncertain else 'needs_adjustment',
+                'failures':[{'schemaVersion':1,'code':'EXECUTION_OUTCOME_UNCONFIRMED' if uncertain else 'EXECUTION_PRECHECK_FAILED',
+                             'category':'submission_unknown' if uncertain else 'input','phase':'validation',
+                             'submission':'unknown' if uncertain else 'not_sent','recovery':'verify' if uncertain else 'diagnose',
+                             'message':'Verify the previous execution before submission' if uncertain else 'Read current state and correct the rejected execution request'}],
+                'admissionCode':code if isinstance(code,str) and re.fullmatch(r'[A-Z0-9_]{1,64}',code) else 'ADMISSION_REJECTED'},ensure_ascii=False)) from None
         run = submitted.get('run', submitted)
         return json.dumps({'runId': run['id'], 'status': run['status']}, ensure_ascii=False)
     run_nodes.handle_validation_error = _schema_reply('run_nodes')

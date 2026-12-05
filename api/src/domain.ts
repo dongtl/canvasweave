@@ -355,7 +355,8 @@ export function validateConversationEvent(value: unknown): ConversationEventInpu
     if(input.type!=='tool.failed'||!object(p)||!nonempty(p.code,64)||!/^[A-Z0-9_]+$/.test(p.code)||!nonempty(p.message,3000)||!['not_sent','sent','unknown'].includes(String(p.submission))||typeof p.scope!=='string'||!/^[a-f0-9]{64}$/.test(p.scope))fail('INVALID_EVENT','失败原因结构无效');
     const p2=p as Record<string,string>;
     const known=['ACCEPTANCE_REQUIRED','ACCEPTANCE_BINDING_REQUIRED','INVALID_ACCEPTANCE_BINDING','ACCEPTANCE_REVISION_CONFLICT','REVISION_CONFLICT','DELIVERY_REQUIREMENTS_CHANGED','DELIVERY_NOT_READY','GOAL_STOPPED','RUN_CANCELLED','DOCUMENT_TEXT_AS_IMAGE_PROMPT','PRESERVE_WITHOUT_REFERENCE','WORKFLOW_NOT_EXECUTABLE','NODE_NOT_FOUND','TOOL_CALL_ID_MISSING'];
-    if(p2.submission==='not_sent'&&(input.toolName!=='run_nodes'||!known.includes(p2.code)))fail('INVALID_EVENT','未提交结论缺少受支持的前置校验依据');
+    const typedPreflight=['INPUT_VALIDATION_FAILED','EXECUTION_DEPENDENCY_UNAVAILABLE','EXECUTION_PRECHECK_FAILED'];
+    if(p2.submission==='not_sent'&&(input.toolName!=='run_nodes'||![...known,...typedPreflight].includes(p2.code)))fail('INVALID_EVENT','未提交结论缺少受支持的前置校验依据');
     problem={code:p2.code,message:redactDiagnostic(p2.message),submission:p2.submission as 'not_sent'|'sent'|'unknown',scope:p2.scope};
   }
   if(input.resolvesToolCallIds!==undefined&&(input.type!=='tool.completed'||input.toolName!=='run_nodes'||!input.relatedRunId||typeof input.resolutionScope!=='string'||!/^[a-f0-9]{64}$/.test(input.resolutionScope)||!Array.isArray(input.resolvesToolCallIds)||input.resolvesToolCallIds.length<1||input.resolvesToolCallIds.length>100||!input.resolvesToolCallIds.every(id=>nonempty(id,128))))fail('INVALID_EVENT','问题解决关联无效');

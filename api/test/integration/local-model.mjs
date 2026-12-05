@@ -46,6 +46,7 @@ export async function startLocalModel(imagePath, {onImageRequest, onChatRequest,
         counts.image++;
         if(requireImageReference && !body.image?.length)throw new Error('Repair must provide a reference image');
         const generated = await onImageRequest?.(body);
+        if(generated instanceof Response){res.writeHead(generated.status,Object.fromEntries(generated.headers));res.end(Buffer.from(await generated.arrayBuffer()));return;}
         const b64Json = Buffer.isBuffer(generated) ? generated.toString('base64') : image;
         if (!b64Json) throw new Error('No image response configured for this loopback request');
         result={data:[{b64_json:b64Json}]};

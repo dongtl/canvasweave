@@ -10,7 +10,7 @@ import {fontEnvironment} from './font-config.mjs';
 import {createApp} from '../../dist/app.js';
 
 export const root=fileURLToPath(new URL('../../../',import.meta.url));
-export const python=join(root,'agent/.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
+export const python=process.env.AGENT_PYTHON||join(root,'agent/.venv',process.platform==='win32'?'Scripts/python.exe':'bin/python');
 export const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export const digest=raw=>createHash('sha256').update(raw).digest('hex');
 const inherited=Object.fromEntries(['PATH','Path','SystemRoot','WINDIR','TEMP','TMP','USERPROFILE','HOME'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
@@ -25,10 +25,10 @@ export async function startCoreRuntime({name,real=false,modelUrl,workerEnabled=t
   const manifest=JSON.parse(await readFile(join(out,'manifest.json'),'utf8'));
   const token='isolated-'+randomUUID();
   let app,child,logs='',apiUrl,agentUrl;
-  const runtime={out,manifest,token,get app(){return app},get apiUrl(){return apiUrl},get agentUrl(){return agentUrl},request,upload,snapshot,evidence,settled,chat,save,close,start,restart};
+  const runtime={out,manifest,token,get app(){return app},get apiUrl(){return apiUrl},get agentUrl(){return agentUrl},get logs(){return logs},request,upload,snapshot,evidence,settled,chat,save,close,start,restart};
   async function save(name,value){await writeFile(join(out,name+'.json'),JSON.stringify(value,null,2));}
   async function request(path,method='GET',payload){
-    const response=await fetch(apiUrl+path,{method,...(payload===undefined?{}:{headers:{'content-type':'application/json'},body:JSON.stringify(payload)})});
+    const response=await fetch(apiUrl+path,{method,signal:AbortSignal.timeout(30000),...(payload===undefined?{}:{headers:{'content-type':'application/json'},body:JSON.stringify(payload)})});
     const body=await response.json();
     assert.equal(response.status,200,`${method} ${path}: ${JSON.stringify(body)}`);return body;
   }

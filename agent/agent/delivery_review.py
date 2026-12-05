@@ -159,7 +159,22 @@ def delivery_report_text(report, locale=None):
                   'needs_adjustment':'Acceptance checks have not passed. Saved outputs remain drafts.',
                   'not_checked':'Acceptance checks are incomplete. Saved outputs remain unverified drafts.',
                   'ready':'Platform delivery checks have passed.'}[status]
-    findings = [issue['message'] for issue in report.get('issues', []) if issue.get('message')]
+    issue_labels={'ACCEPTANCE_REQUIRED':'No acceptance plan has been saved.',
+                  'IMAGE_ACCEPTANCE_REQUIRED':'The acceptance plan needs image deliverables.',
+                  'EXECUTION_PENDING':'An execution is queued or running.',
+                  'EXECUTION_UNKNOWN':'An execution result needs verification.',
+                  'BINDING_MISSING':'A deliverable is missing its output binding.',
+                  'BINDING_INVALID':'An output binding does not match the current graph.',
+                  'OUTPUT_UNAVAILABLE':'A required output is not available.',
+                  'CURRENT_INPUTS':'An output uses outdated inputs.',
+                  'REFERENCE_COVERAGE':'Actual image inputs do not cover the declared source items.',
+                  'OUTPUT_PROVENANCE':'The asset does not match its declared output node.',
+                  'OUTPUT_COUNT':'Output count or uniqueness does not match the acceptance plan.',
+                  'MEDIA_TYPE':'The output media type does not match the acceptance plan.',
+                  'IMAGE_IDENTITY_UNAVAILABLE':'An output or source lacks a verifiable storage identity.',
+                  'DELIVERY_REQUIREMENTS_CHANGED':'New user requirements need a current review.'}
+    findings = [issue_labels.get(issue.get('code'),issue['message']) if locale=='en' else issue['message']
+                for issue in report.get('issues', []) if issue.get('message')]
     for review in (report.get('session') or {}).get('reviews', []):
         for result in review['results']:
             if (result['itemId'], result['checkId'], result['verdict']) == ('__goal__', 'requirement_coverage', 'not_checked'):
@@ -235,7 +250,7 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                 return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
             stopped=('Automatic recovery made no further progress. The task remains incomplete; saved results are preserved.' if self.locale=='en'
                      else '自动恢复未取得新的进展，任务尚未完成；已保留现有结果。')
-            text=str(message.content)+'\n\n'+stopped
+            text=stopped+'\n\n'+str(message.content)
             if report:text+='\n'+delivery_report_text(report,self.locale)
             return {'messages':[message.model_copy(update={'content':text})]}
         if report:

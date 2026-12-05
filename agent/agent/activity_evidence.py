@@ -41,7 +41,9 @@ class ToolEvidenceTracker:
                 re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}',str(row.get('code',''))) for row in failures):
             known=receipt.get('submitted') is False and all(row.get('submission') in {'not_sent','local'} for row in failures)
             if known and call_id:self.pending.setdefault(scope,[]).append(call_id)
-            return {'code':failures[0]['code'],'message':('输入或依赖校验未通过，本次未提交执行；助手可修正后继续。' if known
+            code=failures[0]['code']
+            if known and code not in {'INPUT_VALIDATION_FAILED','EXECUTION_DEPENDENCY_UNAVAILABLE'}:code='EXECUTION_PRECHECK_FAILED'
+            return {'code':code,'message':('输入或依赖校验未通过，本次未提交执行；助手可修正后继续。' if known
                     else '已有执行结果需要核实，保留现有产物，暂不重复提交。'), 'submission':'not_sent' if known else 'unknown','scope':scope}
         code = 'TOOL_FAILED'
         if name == 'run_nodes':

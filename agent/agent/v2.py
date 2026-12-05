@@ -22,7 +22,7 @@ from .node_definitions import HANDLERS, get_definition, list_definitions, regist
 from .runtime_control import RunInterrupted
 from .tool_schemas import valid_selector_segment
 from .canvas_execution import validate_reuse_outputs, consumed_image_versions
-from .execution_failure import execution_failure
+from .execution_failure import execution_failure, ProviderRequestRejected
 
 _TEMPLATE = re.compile(r'\{\{\s*([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\s*\}\}')
 _SIZE_PART = r'(?:[1-9][0-9]{0,4}|\{\{\s*[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*\}\})'
@@ -646,9 +646,10 @@ class V2Executor:
                                record.get('outputs'), record=record, config=config)
                 raise
             except Exception as exc:
-                status = 'unknown' if isinstance(exc, UnknownSubmission) or (record and record.get('outputs')) else 'failed'
                 message = safe_error(exc)['message'][:500]
                 failure=execution_failure(exc,phase=phase,node=node,inputs=inputs,record=record,paid=node['type'] in _PAID)
+                status = 'unknown' if (isinstance(exc, UnknownSubmission) or (record and record.get('outputs')) or
+                                      node['type'] in _PAID and failure['recovery']=='verify') else 'failed'
                 self._save(run, node, inputs, status, record.get('outputs') if record else None,
                            record=record, error=message, config=config,failure=failure)
                 event('node.failed', 'Node execution failed', level='error', error=exc,
@@ -780,7 +781,9 @@ class V2Executor:
                     additional_kwargs={'canvasweave_images': identities} if identities else {})])
             except Exception as exc:
                 if getattr(exc,'submission',None)=='not_sent':raise
-                if _known_rejection(exc): raise ValueError('Text model rejected the request') from None
+                if _known_rejection(exc):
+                    status=getattr(exc,'status_code',None) or exc.response.status_code
+                    raise ProviderRequestRejected(status) from None
                 raise UnknownSubmission('文本模型请求结果尚不确定，请先核实服务商记录，勿自动重发。') from exc
             try:
                 content = response.content

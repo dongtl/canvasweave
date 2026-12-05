@@ -12,6 +12,13 @@ from .image_model import UnknownSubmission, ImageRequestRejected
 from .runtime_control import RunInterrupted
 
 
+class ProviderRequestRejected(ValueError):
+    """A definite provider response without copying its body or request URL."""
+    def __init__(self, status_code):
+        self.status_code, self.code, self.param = status_code, None, None
+        super().__init__(f'Provider rejected the request (HTTP {status_code})')
+
+
 def execution_failure(exc, *, phase, node=None, inputs=None, record=None, paid=False):
     if isinstance(exc, RunInterrupted):
         raise exc
@@ -22,11 +29,12 @@ def execution_failure(exc, *, phase, node=None, inputs=None, record=None, paid=F
     configuration_error = (getattr(exc, 'submission', None) == 'not_sent' and
                            isinstance(configuration_code, str) and
                            re.fullmatch(r'MODEL_[A-Z0-9_]{1,120}', configuration_code))
-    uncertain = isinstance(exc, UnknownSubmission) or (paid and bool(record.get('outputs')))
+    uncertain = (isinstance(exc, UnknownSubmission) or (paid and bool(record.get('outputs'))) or
+                 isinstance(exc,(ProviderRequestRejected,ImageRequestRejected)) and exc.status_code in {408,499})
     if uncertain or submission == 'unknown':
         category, recovery, code = 'submission_unknown', 'verify', 'EXECUTION_OUTCOME_UNCONFIRMED'
         submission = 'unknown' if uncertain or submission == 'unknown' else 'sent'
-    elif isinstance(exc, ImageRequestRejected):
+    elif isinstance(exc, (ImageRequestRejected,ProviderRequestRejected)):
         category, code, submission = 'provider', 'PROVIDER_REQUEST_REJECTED', 'sent'
         recovery = ('human' if exc.status_code in {401,403,429} or exc.param == 'model' or
                     (exc.code or '').lower() in {'accountoverdue','invalidendpoint.closedendpoint','modelnotfound','modelnotopen'} else 'diagnose')

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateNodeRun} from '../src/domain.js';
+import {validateNodeRun,validateConversationEvent} from '../src/domain.js';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -8,6 +8,13 @@ import {createApp} from '../src/app.js';
 
 const failure={schemaVersion:1,code:'INVALID_INPUT',category:'input',phase:'validation',submission:'not_sent',recovery:'repair',message:'Invalid size',nodeId:'image'};
 const record={id:'record',runId:'run',taskId:'task',nodeId:'image',nodeType:'image.generate',definitionVersion:1,status:'failed',inputs:{},startedAt:'2026-12-05T00:00:00.000Z'};
+
+test('typed preflight diagnosis crosses the actual activity event boundary',()=>{
+  for(const code of ['INPUT_VALIDATION_FAILED','EXECUTION_DEPENDENCY_UNAVAILABLE','EXECUTION_PRECHECK_FAILED']) {
+    const event={id:'diagnosis',type:'tool.failed',toolName:'run_nodes',toolCallId:'check',problem:{code,message:'Validation failed before submission',submission:'not_sent',scope:'a'.repeat(64)}};
+    assert.equal(validateConversationEvent(event).problem?.submission,'not_sent');
+  }
+});
 
 test('node records accept a valid optional execution failure and retain older records',()=>{
   assert.deepEqual(validateNodeRun(record),record);

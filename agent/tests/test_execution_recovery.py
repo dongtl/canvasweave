@@ -81,6 +81,31 @@ class ResumeContextTests(unittest.TestCase):
 
 
 class NativeRecoveryTests(unittest.TestCase):
+    def test_english_report_translates_platform_issues_and_keeps_authored_explanation(self):
+        from agent.delivery_review import delivery_report_text
+        text=delivery_report_text({'status':'waiting_run','issues':[{'code':'EXECUTION_PENDING','message':'有执行正在运行或排队'},{'code':'OUTPUT_UNAVAILABLE','message':'交付输出尚不可用'}],'items':[]},'en')
+        self.assertNotRegex(text,r'[\u4e00-\u9fff]')
+        self.assertIn('output',text.lower())
+
+    def test_no_progress_warning_precedes_an_unverified_model_claim(self):
+        report={'status':'not_checked','acceptanceRevision':1,'issues':[],'items':[]}
+        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:report,locale='en')
+        for _ in range(3):result=middleware.after_model({'messages':[AIMessage(content='All done')]},None)
+        self.assertTrue(result['messages'][0].content.startswith('Automatic recovery'))
+
+    def test_normal_creation_can_request_idempotent_verification_without_entering_review_only_mode(self):
+        from agent.team_tools import build_team_tools
+        checked=[]
+        api=SimpleNamespace(delivery_report=lambda *a:{'status':'not_checked'})
+        tools={t.name:t for t in build_team_tools(api,'task','run',Mock(),lambda _:None,lambda:None,
+                    verify_results=lambda:checked.append(True) or {'status':'needs_adjustment'})}
+        result=tools['verify_current_results'].invoke({})
+        self.assertIn('needs_adjustment',result);self.assertEqual(checked,[True])
+        middleware=AuthoritativeDeliveryMiddleware(lambda force=False:None)
+        req=SimpleNamespace(state={'messages':[]},tool_call={'name':'verify_current_results','id':'verify','args':{}})
+        middleware.wrap_tool_call(req,lambda _:ToolMessage(content=result,tool_call_id='verify'))
+        self.assertFalse(middleware.review_only)
+
     def test_unfinished_verification_uses_the_actual_sdk_jump_then_tools_then_verified_answer(self):
         report={'status':'needs_adjustment','acceptanceRevision':1,'issues':[],'items':[]}
         calls=[]
