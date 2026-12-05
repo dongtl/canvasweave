@@ -79,6 +79,8 @@ async function answer(body){
   }
   if(!current.validated){current.validated=true;return tool('validate_workflow',{scope:'all'});}
   if(latest('image')?.status!=='succeeded'||current.kind==='partial'&&latest('parse')?.status!=='succeeded')return tool('run_nodes',{expected_revision:snap.task.revision,scope:'all'});
+  if(snap.runs.some(r=>r.operation==='resume'&&r.status==='queued'))
+    return say('Saved results are available. The queued result-follow-up turn will finish verification and close the goal.');
   const report=w.delivery;
   if(report.status!=='ready')return tool('verify_current_results',{});
   return tool('update_task_goal',{status:'completed'});

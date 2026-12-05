@@ -206,6 +206,22 @@ class NativeRecoveryTests(unittest.TestCase):
 
 
 class GoalClosureTests(unittest.TestCase):
+    def test_ready_images_cannot_hide_pending_followup_or_keep_a_false_terminal_claim(self):
+        middleware=AuthoritativeDeliveryMiddleware(lambda _: {'status':'ready','items':[],'issues':[]},
+            recovery_context=lambda:{'pending':True,'hasExecutionWork':True,'goalStatus':'active'},locale='en')
+        answer=middleware.after_model({'messages':[AIMessage(content='All work is done')]},None)['messages'][0].content
+        self.assertNotIn('All work is done',answer)
+        self.assertIn('queued',answer)
+
+    def test_queued_coordinator_turns_defer_closure_and_followup_chat_keeps_goal_work(self):
+        snapshot,workspace,run=state(status='succeeded',kind='tool.json.parse')
+        snapshot['runs'].append({'id':'next','operation':'resume','goalId':'goal','status':'queued'})
+        self.assertTrue(resume_context(snapshot,workspace,run)['pending'])
+        snapshot['runs'][-1]['status']='succeeded'
+        followup=resume_context(snapshot,workspace,{'id':'followup','operation':'chat','goalId':'goal'})
+        self.assertTrue(followup['hasExecutionWork'])
+        self.assertFalse(followup['pending'])
+
     def test_recovery_context_exposes_goal_closure_for_all_execution_kinds(self):
         snapshot,workspace,run=state(status='succeeded',kind='tool.json.parse')
         context=resume_context(snapshot,workspace,run)

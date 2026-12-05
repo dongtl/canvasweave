@@ -380,8 +380,15 @@ test('only authoritative results for both batches unlock completion',async t=>{
     assert.equal(state.items.find((item:any)=>item.id==='bouquet').checks[0].verdict,index===0?'not_checked':'passed');
     assert.equal(state.session.reviews.length,index+1);
     const complete=await post('goal',{parentRunId:owner.id,status:'completed'});
-    assert.equal(complete.statusCode,index===0?409:200,complete.body);
+    assert.equal(complete.statusCode,409,complete.body);
   }
+  // A completed review does not discard the queued result-follow-up turn.
+  await app.store.finishRun(owner.id,'succeeded');
+  const followup=await app.store.nextQueued('chat');assert(followup);
+  assert(await app.store.claimRun(followup.id));
+  const complete=await post('goal',{parentRunId:followup.id,status:'completed'});
+  assert.equal(complete.statusCode,200,complete.body);
+  await app.store.finishRun(followup.id,'succeeded');
   const workspace=await app.store.workspace(task.id);
   assert.equal(workspace.delivery?.status,'ready');
   assert.equal(workspace.goal?.status,'completed');

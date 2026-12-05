@@ -48,13 +48,13 @@ def resume_context(snapshot, workspace, run):
             failures.append(problem)
             if problem['recovery']=='verify':unknown.update(paid_ids)
     # Include active work for the same goal, even if a different child woke us.
-    pending = any(row['id'] != run['id'] and row.get('operation') in {'execute','generate','delegate'}
-                  and row.get('status') in {'queued','running'} for row in runs)
+    pending = any(row['id'] != run['id'] and row.get('status') in {'queued','running'} for row in runs)
     waiting_user = goal.get('status') == 'waiting_user' or any(q.get('status') == 'open' for q in goal.get('questions') or [])
     mode = ('review' if run.get('deliveryReview') else 'verify' if unknown or any(f['recovery']=='verify' for f in failures)
             else 'repair' if failures else 'continue')
     return {'mode':mode,'goalId':goal.get('id'),'goalStatus':goal.get('status'),
-            'hasExecutionWork':bool(outcomes),'triggerRunIds':sorted(triggers),
+            'hasExecutionWork':any(row.get('operation') in {'execute','generate','delegate','export'} for row in runs),
+            'triggerRunIds':sorted(triggers),
             'failures':failures,'unknownNodeIds':sorted(unknown),
             'successfulNodeIds':sorted({row['nodeId'] for row in records if row.get('status')=='succeeded' and not row.get('stale')}),
             'pending':pending,'waitingUser':waiting_user,

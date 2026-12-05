@@ -232,7 +232,7 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
             lines.append('Automatic recovery made no further progress. The task remains incomplete; saved results are preserved.' if self.locale=='en'
                          else '自动恢复未取得新的进展，任务尚未完成；已保留现有结果。')
         if report:lines.append(delivery_report_text(report,self.locale))
-        elif recovery.get('pending'):
+        if recovery.get('pending'):
             lines.append('Work is queued or running.' if self.locale=='en' else '任务仍在排队或执行中。')
         for problem in recovery.get('failures') or []:
             if problem.get('message'):lines.append(problem['message'])
@@ -273,6 +273,7 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                 if self.emit:self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
                 return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
             return self._facts_reply(message,report,recovery,stopped=True)
+        if waiting:return self._facts_reply(message,report,recovery)
         if report:
             if report['status']!='ready':return self._facts_reply(message,report,recovery)
             return {'messages':[message.model_copy(update={'content':str(message.content)+'\n\n'+delivery_report_text(report,self.locale)})]}

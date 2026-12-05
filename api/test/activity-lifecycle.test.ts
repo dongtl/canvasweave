@@ -19,6 +19,22 @@ async function setup(t:test.TestContext){
   const goal=(await app.store.workspace(task.id)).goal!;
   return {app,task,path,chat,goal};
 }
+
+for(const operation of ['chat','resume'] as const)test(`queued ${operation} must finish before the current coordinator can complete the goal`,async t=>{
+  const {app,task,chat}=await setup(t);
+  const owner=(await chat({message:'核实当前任务'})).json().run;
+  assert(await app.store.claimRun(owner.id));
+  const next=operation==='chat'?(await chat({message:'补充要求',expectedGoalId:owner.goalId})).json().run:
+    {...owner,id:owner.id+'-followup',parentRunId:owner.id,operation,status:'queued' as const};
+  if(operation==='resume')await app.store.createRun(next);
+  await assert.rejects(app.store.updateGoal(task.id,{parentRunId:owner.id,status:'completed'}),
+    (error:any)=>error.code==='GOAL_NOT_READY');
+  await app.store.finishRun(owner.id,'succeeded');
+  assert(await app.store.claimRun(next.id),'Follow-up must remain runnable');
+  await app.store.updateGoal(task.id,{parentRunId:next.id,status:'completed'});
+  await app.store.finishRun(next.id,'succeeded');
+  assert.equal((await app.store.workspace(task.id)).goal!.status,'completed');
+});
 test('关闭的任务冻结交付依据，后来画布变化不改写历史',async t=>{
   const {app,task,path,goal}=await setup(t);
   const before=await app.store.activityDetail(task.id,'goal:'+goal.id);assert.equal(before.historyFrozen,true);

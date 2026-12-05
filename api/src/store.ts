@@ -210,6 +210,8 @@ export class Store {
     }
     if(input.status==='completed'||input.status==='deliverable') {
       if(run.operation==='delegate') throw new ApiError(409,'GOAL_AUTHORITY_REQUIRED','专家不能直接完成主目标');
+      if(runs.some(candidate=>candidate.goalId===goal.id&&candidate.id!==run.id&&['queued','running'].includes(candidate.status)))
+        throw new ApiError(409,'GOAL_NOT_READY','目标仍有对话、结果跟进或执行正在排队；请先结束本轮，等待后续处理完成');
       const data=await this.loadDeliveryData(db,task,w,goal);
       assertGoalComplete(projectGoal(goal,task,runs,data.captured,data.records),runs,w.agentTasks);
       if((goal.acceptance||data.imageRequired) &&
