@@ -1,6 +1,11 @@
 import type {Workflow,CanvasImageView} from './generated/contracts';
 import {arrangeCanvas} from './generated/canvas-layout.ts';
 
+export function canvasPresentation(graph:Workflow,relations:boolean):'advanced'|'creative'{return graph.schemaVersion!==2||relations?'advanced':'creative';}
+export function revealCreationTarget(graph:Workflow,images:CanvasImageView[],ids:string[]):boolean{
+ const visible=new Set(creationGraph(graph,images).nodes.map(n=>n.id));return graph.nodes.some(n=>ids.includes(n.id)&&!visible.has(n.id));
+}
+
 export function creationGraph(graph:Workflow,images:CanvasImageView[]):Workflow {
  if(graph.schemaVersion!==2)return graph;
  const outputNodes=new Set(images.filter(i=>!['upload','extracted'].includes(i.current.origin)).map(i=>i.nodeId));
@@ -12,6 +17,7 @@ export function creationGraph(graph:Workflow,images:CanvasImageView[]):Workflow 
 }
 /** Creation edits move the same nodes; hidden processing data/ports are never reserialized. */
 export function restoreCreationGraph(full:Workflow,visible:Workflow,previousVisibleIds:string[]):Workflow {
+ if(full.schemaVersion!==2)return visible;
  const changes=new Map(visible.nodes.map(n=>[n.id,n]));const previous=new Set(previousVisibleIds);
  const nodes=full.nodes.flatMap(n=>{
   const changed=changes.get(n.id);if(changed)return[{...n,position:changed.position}];

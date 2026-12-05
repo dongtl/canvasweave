@@ -202,7 +202,7 @@ export const api = {
         method: "PATCH",
         body: JSON.stringify({ expectedRevision: revision, operations }),
     }),
-    upload: (id: string, files: File[]) => {
+    upload: (id: string, files: File[],requestId?:string) => {
         const body = new FormData();
         files.forEach((f) => body.append("files", f));
         return request<{
@@ -210,6 +210,7 @@ export const api = {
             task: Task;
         }>(`/api/tasks/${id}/uploads`, {
             method: "POST",
+            ...(requestId?{headers:{'X-Upload-Request-ID':requestId}}:{}),
             body,
         });
     },

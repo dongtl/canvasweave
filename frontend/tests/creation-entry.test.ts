@@ -25,3 +25,19 @@ test('partial uploads resume from the failed file and upload-only starts do not 
  assert.equal(attempt.complete,true);
  assert(!attempt.requirement.includes('style'));
 });
+
+test('definitively rejected attachment can be removed without losing confirmed uploads or changing other receipt IDs',async()=>{
+ const attempt=entry.creationAttempt('stable','','good bad tail'.split(' ').map(name=>({name})),'en');const receipts=[];
+ const ports={create:async()=>({id:'p'}),upload:async(id,file,receipt)=>{receipts.push([file.name,receipt]);if(file.name==='bad')throw Object.assign(Error('invalid archive'),{status:400});return[{id:file.name}];},chat:async()=>{}};
+ await assert.rejects(entry.beginCreation(attempt,ports));assert.equal(attempt.failedUpload?.index,1);assert.equal(attempt.failedUpload?.definitive,true);
+ assert.equal(entry.discardRejectedFile(attempt),true);await entry.beginCreation(attempt,ports);
+ assert.equal(attempt.taskId,'p');assert.deepEqual(attempt.assets.map(a=>a.id),['good','tail']);
+ assert.deepEqual(receipts,[['good','stable:upload:0'],['bad','stable:upload:1'],['tail','stable:upload:2']]);
+});
+
+test('first chat replay retains its submitted language even after the UI switches language',async()=>{
+ const attempt=entry.creationAttempt('locale','A goal',[],'zh-CN');const locales=[];let fail=true;
+ const ports={create:async()=>({id:'p'}),upload:async()=>[],chat:async(id,text,refs,requestId,locale)=>{locales.push(locale);if(fail)throw Error('lost receipt');}};
+ await assert.rejects(entry.beginCreation(attempt,ports));fail=false;await entry.beginCreation(attempt,ports);
+ assert.deepEqual(locales,['zh-CN','zh-CN']);
+});

@@ -31,8 +31,8 @@ import { AgentTeam } from "./AgentTeam";
 import { AgentSettings } from "./AgentSettings";
 import { ModelSettings } from "./ModelSettings";
 import {StartCreation,type CreationDraft} from './StartCreation';
-import {creationAttempt,beginCreation,type CreationAttempt} from './creation-entry';
-import {creationGraph,restoreCreationGraph,arrangeCreationGraph} from './creation-presentation';
+import {creationAttempt,beginCreation,discardRejectedFile,type CreationAttempt} from './creation-entry';
+import {creationGraph,restoreCreationGraph,arrangeCreationGraph,canvasPresentation,revealCreationTarget} from './creation-presentation';
 import { friendlyRunError } from "./run-notice";
 import { Resources } from "./Resources";
 import { TaskActivities, CurrentActivitySummary, activityStatusLabels } from "./TaskActivities";
@@ -912,7 +912,7 @@ export function App() {
     }
     function focusOnCanvas(next: CanvasFocus) {
         const graph = draftRef.current ?? current.current?.task.graph;
-        if (graph && revealRelations(graph, next.nodeIds ?? [next.nodeId]))
+        if (graph && (revealRelations(graph, next.nodeIds ?? [next.nodeId])||revealCreationTarget(graph,current.current?.canvasImages??[],next.nodeIds??[next.nodeId])))
             setRelations(true);
         setFocus(next);
     }
@@ -1079,6 +1079,10 @@ export function App() {
             await refresh(target.id);await loadTasks();if(activeTask.current===target.id)setRename(null);
         }catch(e){setRenameError((e as Error).message);}finally{renameFlight.current=false;setRenaming(false);}
     }
+    function discardFirstRejected(){
+        const attempt=firstAttempt.current;if(firstFlight.current||!attempt||!discardRejectedFile(attempt))return;
+        setFirstDraft(old=>({...old,files:[...attempt.files]}));setFirstError('');setFirstPhase('已移除未上传的文件，可继续其余内容。');
+    }
     async function startFirstCreation(manual=false) {
         if(firstFlight.current)return;
         firstFlight.current=true;setFirstBusy(true);setFirstError('');const entryEpoch=navigationEpoch.current;
@@ -1095,8 +1099,8 @@ export function App() {
             if(manual)attempt.message='';
             const id=await beginCreation(attempt,{
                 create:async body=>{setFirstPhase('正在建立项目…');return api.create(body);},
-                upload:async(id,file)=>{setFirstPhase('正在上传素材…');return (await api.upload(id,[file])).assets;},
-                chat:async(id,text,contextRefs,requestId)=>{setFirstPhase('正在提交创作要求…');return api.chat(id,text,[],{contextRefs,requestId});},
+                upload:async(id,file,requestId)=>{setFirstPhase('正在上传素材…');return (await api.upload(id,[file],requestId)).assets;},
+                chat:async(id,text,contextRefs,requestId,locale)=>{setFirstPhase('正在提交创作要求…');return api.chat(id,text,[],{contextRefs,requestId,locale});},
             });
             await loadTasks();
             if(navigationEpoch.current!==entryEpoch)return;
@@ -1443,7 +1447,7 @@ export function App() {
           </button>
         </div>)}
       {notice && <div className="notice" role="status"><Upload size={17}/><span>{translateSystemText(notice)}</span><button onClick={() => setNotice("")} aria-label={tr("\u5173\u95ED\u4E0A\u4F20\u63D0\u793A")}><X size={15}/></button></div>}
-      {!taskId ? (<TaskList creation={<StartCreation draft={firstDraft} change={setFirstDraft} start={manual=>void startFirstCreation(manual)} models={()=>setModelSettingsOpen(true)} busy={firstBusy} pending={!!firstAttempt.current} error={firstError} phase={firstPhase}/>} tasks={tasks} loading={tasksLoading} deletingIds={deletingTasks} onDelete={task => void deleteTask(task)} onOpen={id => void changeTask(id)} onCreate={() => setCreateOpen(true)} onRefresh={() => void loadTasks().catch(e => setError(e.message))}/>) : !snapshot ? (<main className="welcome">
+      {!taskId ? (<TaskList creation={<StartCreation draft={firstDraft} change={setFirstDraft} start={manual=>void startFirstCreation(manual)} models={()=>setModelSettingsOpen(true)} busy={firstBusy} pending={!!firstAttempt.current} error={firstError} phase={firstPhase} rejectedFile={firstAttempt.current?.failedUpload?.definitive?firstAttempt.current.failedUpload.index:undefined} discardRejected={discardFirstRejected}/>} tasks={tasks} loading={tasksLoading} deletingIds={deletingTasks} onDelete={task => void deleteTask(task)} onOpen={id => void changeTask(id)} onCreate={() => setCreateOpen(true)} onRefresh={() => void loadTasks().catch(e => setError(e.message))}/>) : !snapshot ? (<main className="welcome">
           <LoaderCircle className="spin"/>{tr("\u6B63\u5728\u52A0\u8F7D\u4EFB\u52A1\u2026")}</main>) : (<>
         <nav className="mobile-project-nav" aria-label={tr("\u9879\u76EE\u9875\u9762")}>
           {([["canvas", tr("\u5DE5\u4F5C\u53F0")], ["assets", tr("\u9879\u76EE\u7D20\u6750")], ["activities", tr("\u4EFB\u52A1\u8BB0\u5F55")]] as const).map(([value, label]) => <button key={value} aria-current={projectView === value ? "page" : undefined} onClick={() => value === "activities" ? void openActivities() : setProjectView(value)}>{label}</button>)}
@@ -1606,7 +1610,7 @@ export function App() {
             }
             catch { /* Storage may be disabled. */ } }} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} addAfter={image=>{const node=graph.nodes.find(n=>n.id===image.nodeId);if(node)addAfter(node);}} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
                 : <div className="canvas-heading"><strong>{tr("\u521B\u4F5C\u753B\u5E03")}</strong>{canvasControls}</div>}
-            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} presentation={relations?"advanced":"creative"} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
+            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} presentation={canvasPresentation(graph,relations)} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
                     const image = snapshot.canvasImages?.find(item => item.id === id);
                     if (!image)
                         return;

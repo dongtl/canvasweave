@@ -513,6 +513,8 @@ export async function createApp(config: AppConfig = {}) {
   });
   app.post<{ Params: { id: string } }>('/api/tasks/:id/uploads', async req => {
     const task = taskOr404(await store.getTask(req.params.id));
+    const uploadRequest=req.headers['x-upload-request-id'];
+    if(uploadRequest!==undefined&&(!nonempty(uploadRequest,128)||uploadRequest!==uploadRequest.trim()))fail('INVALID_UPLOAD','Invalid upload receipt identifier');
     const files: { name: string; mime: string; data: Buffer }[] = [];
     let total = 0;
     for await (const part of req.parts()) {
@@ -528,6 +530,7 @@ export async function createApp(config: AppConfig = {}) {
       files.push({ name, mime, data });
     }
     if (!files.length) fail('INVALID_UPLOAD', 'At least one file is required');
+    const receipt=typeof uploadRequest==='string'?{id:createHash('sha256').update(uploadRequest).digest('hex'),fingerprint:createHash('sha256').update(JSON.stringify(files.map(file=>({name:file.name,mime:file.mime,sha256:createHash('sha256').update(file.data).digest('hex')})))).digest('hex')}:undefined;
     const generic = task.graph.schemaVersion === 2;
     const english=localeFromHeader(req.headers['accept-language'])==='en';
     const inputId=uuid(), extractorId=uuid();
@@ -536,12 +539,13 @@ export async function createApp(config: AppConfig = {}) {
       return { id, taskId: task.id, kind: 'source', filename: file.name, mimeType: file.mime, url: `/api/assets/${id}/file`, nodeId: generic ? inputId : id, metadata: {}, createdAt: now() };
     });
     const written: string[] = [];
+    let committed=false;
     try {
       for (let i = 0; i < files.length; i++) {
         await fileStore.save(assets[i].id, files[i].data); written.push(assets[i].id);
         if(fileStore.location) assets[i].metadata.storage=fileStore.location(assets[i].id,files[i].data);
       }
-      const updated = await store.saveUpload(task.id, assets, current => {
+      const saved = await store.saveUploadWithReceipt(task.id, assets, current => {
         const start={x:80,y:80};
         const nodes: WorkflowNode[] = generic ? [
           {id:inputId,type:'input',definitionVersion:1,position:start,data:{label:english?'Uploaded assets':'上传资料',inputsValues:{files:{type:'constant',content:assets.map(a=>({assetId:a.id,mimeType:a.mimeType}))}}}},
@@ -554,12 +558,14 @@ export async function createApp(config: AppConfig = {}) {
         }
         validateGraph(graph);
         return { ...current, graph, revision: current.revision + 1, updatedAt: now() };
-      });
-      emit(task.id, 'task.updated', updated);
+      },receipt);
+      committed=true;
+      if(saved.replay)await Promise.all(written.map(id=>fileStore.remove(id,assets.find(asset=>asset.id===id)?.metadata.storage as StorageLocation|undefined)));
+      emit(task.id, 'task.updated', saved.task);
       logger.info('upload.saved','资料上传完成，节点等待用户运行',{requestId:req.id,taskId:task.id,fileCount:files.length,byteSize:total});
-      return { assets, task:updated };
+      return { assets:saved.assets, task:saved.task };
     } catch (error) {
-      await Promise.all(written.map(id => fileStore.remove(id,assets.find(asset=>asset.id===id)?.metadata.storage as StorageLocation|undefined)));
+      if(!committed)await Promise.all(written.map(id => fileStore.remove(id,assets.find(asset=>asset.id===id)?.metadata.storage as StorageLocation|undefined)));
       throw error;
     }
   });

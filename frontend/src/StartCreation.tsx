@@ -4,7 +4,7 @@ import {t as tr} from './i18n';import {useLocale} from './i18n-react';
 import './Creation.css';
 
 export interface CreationDraft {message:string;files:File[]}
-interface Props {draft:CreationDraft;change(draft:CreationDraft):void;start(manual?:boolean):void;models():void;busy:boolean;pending:boolean;error:string;phase?:string;connected?:boolean}
+interface Props {draft:CreationDraft;change(draft:CreationDraft):void;start(manual?:boolean):void;models():void;busy:boolean;pending:boolean;error:string;phase?:string;connected?:boolean;rejectedFile?:number;discardRejected?():void}
 export function StartCreation(p:Props){
  useLocale();const input=useRef<HTMLInputElement>(null);
  const add=(files:File[])=>p.change({...p.draft,files:[...p.draft.files,...files]});
@@ -17,10 +17,11 @@ export function StartCreation(p:Props){
     <button type="button" disabled={p.busy||p.pending} onClick={()=>input.current?.click()}>{tr('选择文件')}</button>
    </div>
    <input hidden multiple type="file" ref={input} accept=".pptx,.docx,.pdf,.png,.jpg,.jpeg,.webp" onChange={e=>{add(Array.from(e.target.files??[]));e.target.value='';}}/>
-   {!!p.draft.files.length&&<ul className="creation-attachments">{p.draft.files.map((file,i)=><li key={i}><Paperclip size={13}/><span>{file.name}</span><button type="button" disabled={p.busy||p.pending} aria-label={tr('移除素材：{name}',{name:file.name})} onClick={()=>p.change({...p.draft,files:p.draft.files.filter((_,j)=>i!==j)})}><X size={13}/></button></li>)}</ul>}
+   {!!p.draft.files.length&&<ul className="creation-attachments">{p.draft.files.map((file,i)=><li key={i}><Paperclip size={13}/><span>{file.name}</span><button type="button" disabled={p.busy||p.pending&&p.rejectedFile!==i} aria-label={tr('移除素材：{name}',{name:file.name})} onClick={()=>p.pending?p.discardRejected?.():p.change({...p.draft,files:p.draft.files.filter((_,j)=>i!==j)})}><X size={13}/></button></li>)}</ul>}
+   {p.rejectedFile!==undefined&&<p>{tr('该文件未被接受，可移除后继续；修正后可在项目中重新上传。')}</p>}
    {p.error&&<p role="alert" className="creation-error">{p.error}</p>}
    {p.phase&&<p role="status" className="creation-progress">{p.busy&&<LoaderCircle className="spin" size={14}/>} {tr(p.phase)}</p>}
-   <div className="creation-submit"><button type="button" disabled={p.busy} onClick={p.models}><Settings2 size={15}/>{p.connected===false?tr('连接模型'):tr('模型设置')}</button><span>{tr('项目自动建立并保存，名称可稍后修改。')}</span><button className="primary" disabled={p.busy||!p.draft.message.trim()&&!p.draft.files.length} type="submit">{p.busy?<LoaderCircle className="spin" size={15}/>:<ArrowRight size={15}/>} {p.pending?tr('核对并继续本次创作'):tr('开始创作')}</button></div>
+   <div className="creation-submit"><button type="button" disabled={p.busy} onClick={p.models}><Settings2 size={15}/>{p.connected===false?tr('连接模型'):tr('模型设置')}</button><span>{tr('项目自动建立并保存，名称可稍后修改。')}</span><button className="primary" disabled={p.busy||!p.pending&&!p.draft.message.trim()&&!p.draft.files.length} type="submit">{p.busy?<LoaderCircle className="spin" size={15}/>:<ArrowRight size={15}/>} {p.pending?tr('核对并继续本次创作'):tr('开始创作')}</button></div>
   </form>
   <div className="creation-secondary"><span>{tr('想自己搭建？')}</span><button disabled={p.busy||p.pending} onClick={()=>p.start(true)}><Plus size={15}/>{tr('手动添加操作')}</button><span>{tr('完整节点与参数可在高级编排中使用。')}</span></div>
  </section>;

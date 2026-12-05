@@ -19,3 +19,11 @@ test('preparation remains discoverable before any generated output, and removing
  assert.deepEqual(merged.nodes.map(n=>n.id),['input','text','candidate']);
  assert.deepEqual(merged.edges,[graph.edges[0]]);
 });
+
+test('legacy editing retains data and edge edits while explicit hidden manual targets reveal the full editor',()=>{
+ const legacy={...graph,schemaVersion:1},changed={...legacy,nodes:legacy.nodes.map(n=>({...n,data:{...n.data,label:'renamed'}})),edges:[...legacy.edges,{sourceNodeID:'input',targetNodeID:'work'}]};
+ assert.deepEqual(p.restoreCreationGraph(legacy,changed,legacy.nodes.map(n=>n.id)),changed);
+ assert.equal(p.canvasPresentation(legacy,false),'advanced');
+ assert.equal(p.revealCreationTarget(graph,[image],['text']),true);
+ assert.equal(p.revealCreationTarget(graph,[image],['work']),false);
+});

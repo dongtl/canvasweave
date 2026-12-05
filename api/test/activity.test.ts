@@ -25,6 +25,12 @@ test('未知提交不会被后续回复成功覆盖；停止仍保留未知警�
   d.goals[0].status='stopped';const result=projectActivity(d,d.goals[0]);
   assert.equal(result.status,'interrupted');assert.equal(result.unresolvedSubmission,true);
 });
+
+test('local failure preserves durable not-sent diagnosis instead of synthesizing external submission uncertainty',()=>{
+ const d=fixture();const failure={schemaVersion:1,code:'LOCAL_RESOURCE_MISSING',category:'dependency',phase:'execution',submission:'not_sent',recovery:'repair',message:'Required local resource missing'} as const;
+ d.goals[0].status='failed';d.runs[0].status='failed';d.runs[0].failure=failure;
+ const result=projectActivity(d,d.goals[0]);assert.equal(result.unresolvedSubmission,false);assert.equal(result.issues.find(i=>i.runId==='chat')?.submission,'not_sent');assert.equal(result.issues.find(i=>i.runId==='chat')?.code,failure.code);
+});
 test('运行完成而检查失败或缺项不能宣告任务完成',()=>{
   const d=fixture();d.reports.g.status='needs_adjustment';assert.equal(projectActivity(d,d.goals[0]).status,'needs_adjustment');
   d.reports.g.status='not_checked';assert.equal(projectActivity(d,d.goals[0]).status,'not_checked');

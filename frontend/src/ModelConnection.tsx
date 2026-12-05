@@ -11,19 +11,21 @@ export function ModelConnection({apply,cancel,onBusy}:{apply(result:ModelConnect
  const [single,setSingle]=useState(false),[chatFlavor,setChatFlavor]=useState(''),[imageFlavor,setImageFlavor]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[created,setCreated]=useState<ModelConnectionResult>();
  const requestId=useRef(crypto.randomUUID()),flight=useRef(false),attempted=useRef(false);
+ const submitted=useRef<ModelConnectionInput>();
  const missingVision=!!chat.trim()&&vision&&(!Number.isInteger(Number(inputLimit))||Number(inputLimit)<1||Number(inputLimit)>20);
- const changed=()=>{if(created||attempted.current){setCreated(undefined);requestId.current=crypto.randomUUID();attempted.current=false;}setError('');};
+ const changed=()=>{if(created||attempted.current){setCreated(undefined);submitted.current=undefined;requestId.current=crypto.randomUUID();attempted.current=false;}setError('');};
  async function save(){
   if(flight.current)return;flight.current=true;setBusy(true);onBusy?.(true);setError('');
   try{
    let result=created;
    if(!result){
     attempted.current=true;
-    result=await api.createModelConnection({requestId:requestId.current,label:label.trim()||tr('我的模型连接'),provider,mode,baseUrl:url.trim(),apiKey:key,
+    submitted.current??={requestId:requestId.current,label:label.trim()||tr('我的模型连接'),provider,mode,baseUrl:url.trim(),apiKey:key,
      ...(chat.trim()?{chatModel:chat.trim(),vision,...(vision&&inputLimit?{maxInputImages:Number(inputLimit)}:{}),...(chatFlavor?{chatApiFlavor:chatFlavor}:{})}:{}),
      ...(image.trim()?{imageModel:image.trim(),imageReferences:references,imageEdit:edit,...(limit?{maxReferenceImages:Number(limit)}:{}),...(imageFlavor?{imageApiFlavor:imageFlavor}:{})}:{}),
-     ...(mode==='gateway'?{gateway:{singleSubmission:single}}:{})});
-    setCreated(result);setKey('');
+     ...(mode==='gateway'?{gateway:{singleSubmission:single}}:{})};
+    result=await api.createModelConnection(submitted.current);
+    setCreated(result);setKey('');submitted.current=undefined;
    }
    await apply(result);
   }catch(e){setError((e as Error).message);}finally{flight.current=false;setBusy(false);onBusy?.(false);}

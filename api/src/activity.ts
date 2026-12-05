@@ -6,6 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {goalImageWorkRequired} from './delivery.js';
 import {projectGoal,successfulFinalReply} from './conversation-state.js';
 import {nodeResultIsStale} from './workflow-staleness.js';
+import {isExecutionFailure} from './execution-failure.js';
 
 export interface ActivityClosure {closedAt:string;goal:Goal;graph:Workflow;delivery?:DeliveryReport}
 export interface ActivityData {task:Task;goals:Goal[];currentGoalId?:string;runs:Run[];records:NodeRun[];assets:Asset[];events:ConversationEvent[];workspaceEvents:TaskEvent[];reports:Record<string,DeliveryReport>;closures?:Record<string,ActivityClosure>;captured?:Map<string,Workflow>}
@@ -49,8 +50,11 @@ function eventIssues(data:ActivityData,runs:Run[]):ActivityIssue[] {
   for(const run of runs.filter(r=>r.status==='unknown'||r.status==='failed')) {
     const failed=data.records.filter(n=>n.runId===run.id&&['failed','unknown'].includes(n.status));
     const records=failed.length?failed:[undefined];
-    for(const record of records)issues.push({id:record?.id??run.id,code:run.status==='unknown'?'REQUEST_UNCONFIRMED':'EXECUTION_FAILED',message:redactDiagnostic(record?.error??run.error??(run.status==='unknown'?'请求结果尚未确认，请先核实已有产物与请求记录。':'执行未完成，历史记录未提供具体原因。')),
-      state:run.status==='unknown'?'open':'unconfirmed',submission:'unknown',phase:'execution',runId:run.id,nodeId:record?.nodeId,createdAt:record?.startedAt??run.createdAt,needsUserAction:run.status==='unknown'});
+    for(const record of records){
+      const failure=isExecutionFailure(record?.failure)?record.failure:isExecutionFailure(run.failure)?run.failure:undefined;
+      issues.push({id:record?.id??run.id,code:failure?.code??(run.status==='unknown'?'REQUEST_UNCONFIRMED':'EXECUTION_FAILED'),message:redactDiagnostic(failure?.message??record?.error??run.error??(run.status==='unknown'?'请求结果尚未确认，请先核实已有产物与请求记录。':'执行未完成，历史记录未提供具体原因。')),
+        state:run.status==='unknown'?'open':'unconfirmed',submission:failure?.submission??'unknown',phase:failure?.phase==='validation'?'preflight':'execution',runId:run.id,nodeId:record?.nodeId??failure?.nodeId??run.nodeId,createdAt:record?.startedAt??run.createdAt,needsUserAction:run.status==='unknown'});
+    }
   }
   return issues;
 }
@@ -171,7 +175,7 @@ export function projectActivity(data:ActivityData,goal?:Goal,legacyRun?:Run):Act
   const requirement=goal?.requirement??legacyRun?.message??'历史执行记录';
   const status=activityStatus(goal,runs,report,issues,requiresDelivery);
   if(status==='failed') {
-    const currentFailure=issues.filter(i=>i.code==='EXECUTION_FAILED').sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];
+    const currentFailure=issues.filter(i=>i.phase!=='review'&&runs.some(run=>run.id===i.runId&&run.status==='failed')).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];
     if(currentFailure){currentFailure.state='open';currentFailure.needsUserAction=true;}
   }
   if(status==='succeeded'||status==='ready')for(const issue of issues)if(issue.state==='open'&&issue.submission==='not_sent') {issue.state='unconfirmed';issue.needsUserAction=false;}

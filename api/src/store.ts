@@ -584,16 +584,29 @@ export class Store {
     });
   }
   async saveUpload(taskId: string, assets: Asset[], update: (task: Task) => Task): Promise<Task> {
+    return (await this.saveUploadWithReceipt(taskId,assets,update)).task;
+  }
+  async saveUploadWithReceipt(taskId:string,assets:Asset[],update:(task:Task)=>Task,receipt?:{id:string;fingerprint:string}):Promise<{task:Task;assets:Asset[];replay:boolean}> {
     return this.db.transaction(async db=>{
       const current=await this.lockedTask(db,taskId);
+      const existing=await this.assetsFor(db,taskId);
+      if(receipt){
+        const previous=existing.filter(a=>object(a.metadata.uploadReceipt)&&a.metadata.uploadReceipt.id===receipt.id);
+        if(previous.length){
+          if(previous.some(a=>(a.metadata.uploadReceipt as Record<string,unknown>).fingerprint!==receipt.fingerprint)||previous.length!==(previous[0].metadata.uploadReceipt as Record<string,unknown>).count)
+            throw new ApiError(409,'IDEMPOTENCY_CONFLICT','上传请求已用于不同内容，请核对原素材后重新上传。');
+          previous.sort((a,b)=>Number((a.metadata.uploadReceipt as Record<string,unknown>).index)-Number((b.metadata.uploadReceipt as Record<string,unknown>).index));
+          return {task:current,assets:previous,replay:true};
+        }
+        assets=assets.map((asset,index)=>({...asset,metadata:{...asset.metadata,uploadReceipt:{...receipt,index,count:assets.length}}}));
+      }
       const previousRevision=current.revision;
       const next=update(current);
-      const existing=await this.assetsFor(db,taskId);
       if (assets.some(asset=>asset.taskId!==taskId)) throw new ApiError(400,'INVALID_ASSET','Asset does not belong to this task');
       validateMaterialRefs(next.graph,[...existing,...assets]);
       await this.persistTask(db,taskId,previousRevision,next,'upload');
       for (const asset of assets) await this.persistAsset(db,asset);
-      return next;
+      return {task:next,assets,replay:false};
     });
   }
   async listRuns(taskId:string){return this.runsFor(this.db,taskId);}

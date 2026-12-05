@@ -1,4 +1,8 @@
 export const enCreation:Record<string,string>={
+  "查看失败步骤并调整": "Review and adjust the failed step",
+  "该文件未被接受，可移除后继续；修正后可在项目中重新上传。": "This file was rejected. Remove it to continue; you can correct and upload it in the project later.",
+  "已移除未上传的文件，可继续其余内容。": "The rejected file was removed. You can continue with the remaining content.",
+  "此步骤在本地处理，未提交外部模型请求。": "This step ran locally without an external model request.",
   "保存": "Save",
   "本版本请求携带 {count} 张参考图": "This version's request included {count} reference images",
   "本版本请求未携带参考图": "This version's request included no reference images",

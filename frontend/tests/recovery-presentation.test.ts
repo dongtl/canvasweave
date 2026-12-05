@@ -17,3 +17,9 @@ test('partial completion never becomes success and resolved historical failures 
  assert.equal(r.recoveryPresentation({...base,status:'succeeded',resolvedIssueCount:2,issues:[{state:'resolved',submission:'not_sent'}]}).kind,'recovered');
  assert.equal(r.recoveryPresentation({...base,status:'needs_adjustment',pendingIssueCount:1,resolvedIssueCount:2}).kind,'adjust');
 });
+
+test('a synthesized legacy failed issue is actionable, while explicit unknown submission evidence still requires verification',()=>{
+ const issue={state:'open',submission:'unknown',phase:'execution',code:'EXECUTION_FAILED',message:'local resource missing',needsUserAction:true};
+ assert.equal(r.recoveryPresentation({...base,status:'failed',pendingIssueCount:1,issues:[issue]}).kind,'adjust');
+ assert.equal(r.recoveryPresentation({...base,status:'failed',pendingIssueCount:1,issues:[{...issue,code:'IMAGE_REQUEST_UNCONFIRMED'}]}).kind,'verify');
+});
