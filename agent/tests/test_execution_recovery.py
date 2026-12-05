@@ -205,4 +205,37 @@ class NativeRecoveryTests(unittest.TestCase):
         self.assertNotIn('No progress',result['messages'][0].content)
 
 
+class GoalClosureTests(unittest.TestCase):
+    def test_recovery_context_exposes_goal_closure_for_all_execution_kinds(self):
+        snapshot,workspace,run=state(status='succeeded',kind='tool.json.parse')
+        context=resume_context(snapshot,workspace,run)
+        self.assertTrue(context['hasExecutionWork'])
+        self.assertEqual(context['goalStatus'],'active')
+        snapshot['runs']=[];snapshot['nodeRuns']=[]
+        self.assertFalse(resume_context(snapshot,workspace,{'id':'chat','operation':'chat','goalId':'goal'})['hasExecutionWork'])
+
+    def test_actual_sdk_returns_to_goal_bookkeeping_after_successful_local_execution(self):
+        recovery={'hasExecutionWork':True,'goalStatus':'working','failures':[],
+                  'successfulNodeIds':['parse'],'pending':False,'waitingUser':False}
+        @tool
+        def update_task_goal(status: str) -> str:
+            """Save the verified goal status."""
+            self.assertEqual(status,'completed');recovery['goalStatus']=status;return 'Goal completed'
+        model=ScriptModel(replies=[AIMessage(content='Local result verified'),AIMessage(content='',tool_calls=[
+            {'name':'update_task_goal','args':{'status':'completed'},'id':'close'}]),AIMessage(content='Result verified and goal completed')])
+        answer=DeepConversation(model,MemorySaver()).respond('closure','run','Repair and verify',[],[],[update_task_goal],
+            lambda _:None,lambda:None,recovery_context=lambda:recovery,locale='en')
+        self.assertEqual(recovery['goalStatus'],'completed')
+        self.assertEqual(answer,'Result verified and goal completed')
+        self.assertEqual(len(model._seen),3)
+
+    def test_pending_or_question_does_not_force_goal_completion_and_chat_stays_direct(self):
+        for waiting in ({'pending':True},{'waitingUser':True}):
+            middleware=AuthoritativeDeliveryMiddleware(lambda _:None,recovery_context=lambda:{
+                'hasExecutionWork':True,'goalStatus':'active',**waiting})
+            self.assertNotIn('jump_to',middleware.after_model({'messages':[AIMessage(content='Wait')]},None))
+        middleware=AuthoritativeDeliveryMiddleware(lambda _:None,recovery_context=lambda:{'hasExecutionWork':False,'goalStatus':'active'})
+        self.assertIsNone(middleware.after_model({'messages':[AIMessage(content='Hello')]},None))
+
+
 if __name__=='__main__':unittest.main()

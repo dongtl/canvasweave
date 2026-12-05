@@ -249,7 +249,8 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
         report = self.context(self.delivery_scope)
         recovery = self.recovery_context() if self.recovery_context else {}
         waiting = recovery.get('pending') or recovery.get('waitingUser') or (report or {}).get('status') in {'waiting_run','reviewing'}
-        unresolved = (report and report['status'] != 'ready') or recovery.get('failures')
+        unclosed = recovery.get('hasExecutionWork') and recovery.get('goalStatus') not in {'completed','deliverable','stopped'}
+        unresolved = (report and report['status'] != 'ready') or recovery.get('failures') or unclosed
         if unresolved and not self.review_only and not waiting:
             # A signature counts unchanged terminal attempts, not ordinary SDK
             # steps. Reads, delegation and corrections keep their native loop.
@@ -260,12 +261,15 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                 if isinstance(value,list):return [stable(item) for item in value]
                 return value
             evidence={'report':stable(report),'failures':recovery.get('failures',[]),
+                      'goalStatus':recovery.get('goalStatus'),
                       'successfulNodeIds':recovery.get('successfulNodeIds',[])}
             signature=hashlib.sha256(json.dumps(evidence,sort_keys=True,default=str).encode()).hexdigest()
             self.stalled[signature]=self.stalled.get(signature,0)+1
             if self.stalled[signature]<3:
                 instruction=('The task is not verified complete. Diagnose the actual failure and use normal tools or specialists to correct the plan/inputs within the original user goal. Keep successful outputs; validate and continue only affected work. Verify uncertain submissions before any replay. If an essential decision or configuration is missing, save a specific question with ask_user; if work is pending, wait. Do not weaken acceptance criteria or claim completion.'
                              if self.locale=='en' else '当前任务尚未验证完成。根据实际失败诊断原因，使用正常工具或专家，在原用户目标和约束内修正计划或输入；保留成功结果，校验后只续跑受影响步骤。提交结果未知时先核实，不重复收费执行。缺少必要决定或配置时用 ask_user 保存具体问题；仍有工作等待时等待。不得降低验收标准或声称完成。')
+                instruction += (' When actual outputs are verified and no work remains, save the completed goal with update_task_goal; a final reply alone does not close the goal. Otherwise preserve the truthful pending or blocked status.'
+                                if self.locale=='en' else '实际输出已核实且没有剩余工作时，用 update_task_goal 保存完成状态；最终回复本身不会结束目标。否则保留真实的等待或受阻状态。')
                 if self.emit:self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
                 return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
             return self._facts_reply(message,report,recovery,stopped=True)
