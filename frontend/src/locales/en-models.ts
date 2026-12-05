@@ -58,7 +58,7 @@ export const enModels:Record<string,string>={
  '已发起 {count} 次调用':'{count} calls initiated',
  '请求可能已被接收，请先核实；系统不会自动重试。':'The request may have been accepted. Verify it first; the system will not retry automatically.',
  '管理员：连接与密钥配置':'Administrator: connections and credentials',
- '在 agent/.env 中设置 MODEL_PROFILES_FILE 和档案引用的密钥变量，重启 Agent 后刷新。浏览器只保存档案编号。':'Set MODEL_PROFILES_FILE and the referenced credential variables in agent/.env, restart the Agent, then refresh. The browser saves profile IDs only.',
+ '在 Agent 实际加载的环境配置文件中设置 MODEL_PROFILES_FILE 和档案引用的密钥变量。默认文件为 agent/.env；PLATFORM_ENV_FILE 和 MODELS_ENV_FILE 可指定其他文件。重启 Agent 后刷新，浏览器只保存档案编号。':'Set MODEL_PROFILES_FILE and the referenced credential variables in the environment file actually loaded by the Agent. The default is agent/.env; PLATFORM_ENV_FILE and MODELS_ENV_FILE can select other files. Restart the Agent, then refresh. The browser saves profile IDs only.',
  '参考 docs/models.md 或 docs/models.en.md 的单密钥示例。':'See the single-key examples in docs/models.en.md or docs/models.md.',
  '打开模型网关管理页面':'Open model gateway management',
  '还有未保存的模型选择。关闭后将丢弃这些选择。':'You have unsaved model choices. Closing will discard them.',

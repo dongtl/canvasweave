@@ -61,7 +61,7 @@ Stop with `docker compose -f api/deploy/compose.yaml down`. Avoid `down -v` unle
 
 ## Model choices and traceable requests
 
-Open **Model settings** to choose chat/planning, vision/review, generation and editing profiles independently. Credentials stay on the server. Configuration checks are free; live tests require confirmation. Each admitted task captures its models, so later setting changes do not switch an existing run. Result source details show requested versus reported model, ordered reference image hashes and the effective prompt. Optional [Bifrost deployment](docs/models.en.md#optional-bifrost-deployment) stays outside the default three-service stack.
+Open **Model settings** at the bottom of the sidebar or in the top-right **…** menu to choose chat/planning, vision/review, generation and editing profiles independently. Credentials stay on the server. Configuration checks are free; live tests require confirmation. Each admitted task captures its models, so later setting changes do not switch an existing run. Result source details show requested versus reported model, ordered reference image hashes and the effective prompt. Optional [Bifrost deployment](docs/models.en.md#optional-bifrost-deployment) stays outside the default three-service stack.
 
 ## Develop from source
 

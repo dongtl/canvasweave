@@ -3,6 +3,7 @@ import type {Db} from './database.js';
 import {ApiError,object,nonempty} from './domain.js';
 import type {ExecuteRequest,Run,ModelPurpose,ModelBindings,ModelProfile,ModelCatalog,ModelSelectionSnapshot,ModelSettings,ModelCheckRequest,ModelCheck} from './contracts.js';
 import {executionWithAncestors} from './acceptance.js';
+import {request as httpRequest} from 'undici';
 
 export const modelPurposes:ModelPurpose[]=['main','vision','imageGenerate','imageEdit'];
 const profileKeys=new Set(['id','label','connectionId','connectionRevision','provider','mode','baseUrl','gateway','model','apiFlavor','revision','capabilitySource','capabilities','available']);
@@ -54,13 +55,32 @@ function validReceipt(value:unknown):boolean{
 
 export function requiredModelPurposes(run:Run,input:ExecuteRequest):ModelPurpose[]{
   if(['chat','resume','delegate'].includes(run.operation))return ['main'];
-  if(['extract','export'].includes(run.operation))return [];
+  if(run.operation==='export')return [];
   const graph=input.task.graph;
   if(graph.schemaVersion!==2){
-    if(run.operation==='generate')return ['main','imageGenerate'];
+    if(run.operation==='generate'||run.operation==='extract'){
+      const plans=graph.nodes.filter(n=>n.type==='plan');
+      const sources=new Map(graph.nodes.filter(n=>n.type==='source').map(n=>[n.id,n]));
+      const pendingSources=input.assets.some(a=>a.kind==='source'&&a.nodeId&&sources.has(a.nodeId)&&
+        !['complete','needs_visual_review'].includes(String(sources.get(a.nodeId)!.data.extractionStatus)));
+      const missingFacts=plans.some(n=>!n.data.facts||(Array.isArray(n.data.facts)&&!n.data.facts.length));
+      const planning=!plans.length||plans.some(n=>n.data.needsRebind)||run.operation==='generate'&&(pendingSources||missingFacts);
+      if(run.operation==='extract'&&!planning)return [];
+      // Legacy execution always walks target descendants, then their ancestors;
+      // its scope semantics differ from v2 and a prepared plan is only read.
+      const targets=run.operation==='generate'&&(input.nodeIds?.length||run.nodeId)?
+        (input.nodeIds?.length?input.nodeIds:[run.nodeId!]):graph.nodes.filter(n=>n.type==='export').map(n=>n.id);
+      const ids=new Set(targets.flatMap(id=>[...executionWithAncestors(graph,
+        {...run,nodeId:id,scope:'downstream',targetNodeIds:undefined})]));
+      const images=graph.nodes.filter(n=>ids.has(n.id)&&n.type==='image');
+      return [...new Set<ModelPurpose>([...(planning?['main' as const]:[]),
+        ...images.flatMap(n=>n.data.strategy==='preserve'?[]:[(n.data.strategy==='edit'?'imageEdit':'imageGenerate') as ModelPurpose]),
+        ...(!plans.length&&!graph.nodes.some(n=>n.type==='image')?['imageGenerate' as const]:[])])];
+    }
     const selected=graph.nodes.filter(n=>!run.nodeId||n.id===run.nodeId);
     return [...new Set(selected.flatMap(n=>n.type==='plan'?['main' as const]:n.type==='image'&&n.data.strategy!=='preserve'?[(n.data.strategy==='edit'?'imageEdit':'imageGenerate') as ModelPurpose]:[]))];
   }
+  if(run.operation==='extract')return [];
   const ids=executionWithAncestors(graph,run,input.reuseOutputs);
   const selected=graph.nodes.filter(n=>ids.has(n.id)&&!input.reuseOutputs?.[n.id]);
   const hasImages=(value:unknown):boolean=>{
@@ -77,15 +97,17 @@ export class ModelService{
   constructor(private readonly agentUrl:string,private readonly token:string,private readonly timeoutMs=3000){}
   private async request(path:string,body?:unknown,timeout=this.timeoutMs):Promise<any>{
     try{
-      const response=await fetch(new URL(path,this.agentUrl),{method:body===undefined?'GET':'POST',redirect:'error',
+      const response=await httpRequest(new URL(path,this.agentUrl),{method:body===undefined?'GET':'POST',
         headers:{'X-Internal-Token':this.token,...(body===undefined?{}:{'Content-Type':'application/json'})},
-        ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(timeout)});
-      const text=await response.text();if(text.length>2*1024*1024)throw unavailable();
+        ...(body===undefined?{}:{body:JSON.stringify(body)}),headersTimeout:timeout,bodyTimeout:timeout,
+        idempotent:false,signal:AbortSignal.timeout(timeout)});
+      const text=await response.body.text();if(text.length>2*1024*1024)throw unavailable();
+      if(response.statusCode>=300&&response.statusCode<400)throw unavailable();
       const result=JSON.parse(text);
-      if(!response.ok){
+      if(response.statusCode<200||response.statusCode>=300){
         const allowed=['MODEL_CATALOG_CHANGED','MODEL_SELECTION_INVALID','MODEL_UNAVAILABLE','MODEL_CAPABILITY_UNAVAILABLE','MODEL_GATEWAY_UNVERIFIED'];
         const code=object(result)&&allowed.includes(String(result.code))?String(result.code):'MODEL_SERVICE_UNAVAILABLE';
-        throw new ApiError(response.status===409?409:response.status>=500?503:400,code,
+        throw new ApiError(response.statusCode===409?409:response.statusCode>=500?503:400,code,
           code==='MODEL_CATALOG_CHANGED'?'模型目录已变化，请重新加载后确认选择。':'所选模型配置或能力不可用，请检查模型设置；本次未提交模型任务。');
       }
       return result;

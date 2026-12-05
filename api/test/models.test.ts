@@ -6,9 +6,46 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {createConfiguredApp} from '../src/app.js';
-import {ModelService} from '../src/models.js';
+import {ModelService,requiredModelPurposes} from '../src/models.js';
+import type {ExecuteRequest,Run,Workflow} from '../src/contracts.js';
 import {canvasFixture,slot} from './helpers/canvas.js';
 import {Store} from '../src/store.js';
+
+function legacyInput(strategy:string):ExecuteRequest {
+  const time='2026-12-05T00:00:00Z';
+  const graph:Workflow={nodes:[
+    {id:'source',type:'source',position:{x:0,y:0},data:{label:'Source',extractionStatus:'complete'}},
+    {id:'plan',type:'plan',position:{x:0,y:0},data:{label:'Plan',facts:[{id:'fact',text:'Existing verified fact'}]}},
+    {id:'image',type:'image',position:{x:0,y:0},data:{label:'Image',strategy}},
+    {id:'export',type:'export',position:{x:0,y:0},data:{label:'Export'}}],edges:[
+      {sourceNodeID:'source',targetNodeID:'plan'},{sourceNodeID:'plan',targetNodeID:'image'},
+      {sourceNodeID:'image',targetNodeID:'export'}]};
+  const run:Run={id:'legacy',taskId:'task',operation:'generate',nodeId:'image',status:'queued',inputRevision:0,createdAt:time,updatedAt:time};
+  return {run,task:{id:'task',title:'Legacy',requirement:'Keep the requested operation',graph,messages:[],revision:0,createdAt:time,updatedAt:time},assets:[]};
+}
+
+test('prepared legacy image operations require their actual model purpose, while preservation stays local',()=>{
+  for(const [strategy,expected] of [['preserve',[]],['edit',['imageEdit']],['generate',['imageGenerate']]] as const){
+    const input=legacyInput(strategy);assert.deepEqual(requiredModelPurposes(input.run,input),expected,strategy);
+  }
+});
+
+test('legacy purpose capture follows actual descendant and ancestor execution, not unrelated nodes or v2 node scope',()=>{
+  const input=legacyInput('preserve');input.run.scope='node';
+  input.task.graph.nodes.push({id:'sibling',type:'image',position:{x:0,y:0},data:{label:'Sibling',strategy:'edit'}},
+    {id:'unrelated',type:'image',position:{x:0,y:0},data:{label:'Unrelated',strategy:'generate'}});
+  input.task.graph.edges.push({sourceNodeID:'sibling',targetNodeID:'export'});
+  assert.deepEqual(requiredModelPurposes(input.run,input),['imageEdit']);
+});
+
+test('legacy replanning still captures its main model, including historical extraction that creates a plan',()=>{
+  const generate=legacyInput('edit');generate.task.graph.nodes.find(n=>n.id==='plan')!.data.needsRebind=true;
+  assert(requiredModelPurposes(generate.run,generate).includes('main'));
+  const extract=legacyInput('preserve');extract.run.operation='extract';
+  assert.deepEqual(requiredModelPurposes(extract.run,extract),[]);
+  extract.task.graph.nodes.find(n=>n.id==='plan')!.data.needsRebind=true;
+  assert(requiredModelPurposes(extract.run,extract).includes('main'));
+});
 
 async function fixture(t:test.TestContext){
   const profiles=['main-a','main-b','image-a'].map((id,index)=>({id,label:id,connectionId:'local-provider',

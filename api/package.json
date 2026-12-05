@@ -11,7 +11,8 @@
     "export:contract": "node scripts/export-contract.mjs",
     "test:browser": "node test/integration/test-ux.mjs",
     "test:ux": "node test/integration/test-ux.mjs",
-    "test:business": "node test/integration/test-local-business.mjs"
+    "test:business": "node test/integration/test-local-business.mjs",
+    "test:running": "node test/integration/test-running-workbench.mjs"
   },
   "dependencies": {
     "@fastify/multipart": "9.4.0",
