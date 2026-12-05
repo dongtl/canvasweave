@@ -83,12 +83,14 @@ export interface Run { id: string; taskId: string; operation: 'chat' | 'delegate
   canvasAction?:CanvasAction;
   /** Explicit user review admission; execution tools remain disabled for this chat. */
   deliveryReview?:{mode:DeliveryReviewMode;sourceGoalId:string;scopeHash:string};
+  failure?:ExecutionFailure;
   /** Interaction language captured with the admitted chat intent and inherited by child runs. */
   locale?:Locale;
   /** Captured once by server-side admission; never supplied by a browser. */
   modelSnapshot?:ModelSelectionSnapshot;
 }
 export interface NodeRun {
+  failure?:ExecutionFailure;
   modelReceipt?:ModelReceipt;
   id: string; runId: string; taskId: string; nodeId: string; nodeType: string; definitionVersion: number;
   status: 'running' | 'succeeded' | 'failed' | 'skipped' | 'unknown'; inputs: Record<string, unknown>; config?: Record<string, unknown>;
@@ -105,7 +107,14 @@ export interface ExecuteRequest {
   reuseOutputs?:Record<string,Record<string,unknown>>;
   admission?: {source:'human'|'agent'; acceptanceRevision?:number; imageNodeIds?:string[]}
 }
-export interface ExecuteResponse { status: 'succeeded' | 'failed' | 'unknown' | 'interrupted'; message?: string }
+export interface ExecuteResponse { status: 'succeeded' | 'failed' | 'unknown' | 'interrupted'; message?: string; failure?:ExecutionFailure }
+
+/** Trusted execution evidence, not permission to blindly replay a side effect. */
+export interface ExecutionFailure {
+  schemaVersion:1;code:string;category:'input'|'dependency'|'configuration'|'provider'|'internal'|'submission_unknown';
+  phase:'validation'|'execution'|'persistence';submission:'not_sent'|'sent'|'unknown'|'local';
+  recovery:'repair'|'diagnose'|'verify'|'human';message:string;nodeId?:string;inputHash?:string;
+}
 
 export type StructuralRule = 'media_type'|'count'|'independent'|'reference_coverage'|'current_inputs';
 export type AcceptanceCheck = {id:string;description:string} & (

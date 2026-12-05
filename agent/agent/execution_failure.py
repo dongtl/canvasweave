@@ -1,0 +1,56 @@
+"""Structured outcomes for the existing coordinator; never an automatic replay policy."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+
+import httpx
+
+from .diagnostics import safe_error
+from .image_model import UnknownSubmission
+from .runtime_control import RunInterrupted
+
+
+def execution_failure(exc, *, phase, node=None, inputs=None, record=None, paid=False):
+    if isinstance(exc, RunInterrupted):
+        raise exc
+    record = record or {}
+    receipt = record.get('modelReceipt') or {}
+    submission = receipt.get('submission') or getattr(exc, 'submission', None)
+    configuration_code = getattr(exc, 'code', None)
+    configuration_error = (getattr(exc, 'submission', None) == 'not_sent' and
+                           isinstance(configuration_code, str) and
+                           re.fullmatch(r'MODEL_[A-Z0-9_]{1,120}', configuration_code))
+    uncertain = isinstance(exc, UnknownSubmission) or (paid and bool(record.get('outputs')))
+    if uncertain or submission in {'sent', 'unknown'}:
+        category, recovery, code = 'submission_unknown', 'verify', 'EXECUTION_OUTCOME_UNCONFIRMED'
+        submission = 'unknown' if uncertain or submission == 'unknown' else 'sent'
+    elif paid and phase == 'execution' and submission != 'not_sent':
+        category, recovery, code, submission = 'submission_unknown', 'verify', 'EXECUTION_OUTCOME_UNCONFIRMED', 'unknown'
+    else:
+        submission = 'not_sent' if paid or phase == 'validation' else 'local'
+        if configuration_error:
+            category, recovery, code = 'configuration', 'human', configuration_code
+        elif isinstance(exc, PermissionError):
+            category, recovery, code = 'configuration', 'human', 'EXECUTION_PERMISSION_DENIED'
+        elif phase == 'validation' or isinstance(exc, ValueError):
+            category, recovery, code = 'input', 'repair', 'INPUT_VALIDATION_FAILED'
+        elif isinstance(exc, (FileNotFoundError, KeyError)):
+            category, recovery, code = 'dependency', 'repair', 'EXECUTION_DEPENDENCY_UNAVAILABLE'
+        elif isinstance(exc, httpx.HTTPStatusError):
+            category, recovery, code = 'provider', 'human' if exc.response.status_code in {401,403} else 'diagnose', 'UPSTREAM_REQUEST_FAILED'
+        else:
+            category, recovery, code = 'internal', 'diagnose', 'EXECUTION_FAILED'
+    # HTTP exception strings may contain authenticated URLs or echoed provider payloads.
+    message = (f'Upstream service returned HTTP {exc.response.status_code}' if isinstance(exc, httpx.HTTPStatusError)
+               else safe_error(exc)['message'])[:1000]
+    failure = {'schemaVersion': 1, 'code': code, 'category': category, 'phase': phase,
+               'submission': submission, 'recovery': recovery, 'message': message or code}
+    if node and isinstance(node.get('id'), str):
+        failure['nodeId'] = node['id']
+    if record.get('inputHash'):
+        failure['inputHash'] = record['inputHash']
+    elif inputs:
+        failure['inputHash'] = hashlib.sha256(json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    return failure

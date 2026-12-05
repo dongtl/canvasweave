@@ -10,6 +10,7 @@ import {pinnedAncestors,updatePlan} from './canvas-updates.js';
 import {loadNodeRecords,readCanvas} from './node-records.js';
 import {workflowArrayIndex} from './contracts.js';
 import type { Asset, ChatRequest, Goal, GoalQuestion, ConversationEvent, Locale, NodeRun, Run, Task, WorkflowResource, ExecuteRequest, StartDeliverySession, RecordDeliveryObservation, RecordDeliveryReview } from './contracts.js';
+import type {ExecutionFailure} from './contracts.js';
 import {executionNodeIds,resolveChatRefs, resolveCanvasChatRefs,normalizeGoalPlan,projectGoal,linkExecution,assertGoalComplete,successfulFinalReply} from './conversation-state.js';
 import { ApiError, applyOperations, object, uuid, now, validateAssetValues, validateMaterialRefs, type ConversationEventInput } from './domain.js';
 import { nodeResultIsStale } from './workflow-staleness.js';
@@ -454,7 +455,7 @@ export class Store {
     await db.exec(`INSERT INTO ${db.table('media_workflow_runs')}(id,task_id,status,body,input_snapshot) VALUES(?,?,?,?,?)`,[run.id,run.taskId,run.status,JSON.stringify(run),JSON.stringify(snapshot)]);
     await projectRun(db,run);await recordRunEvent(db,run,'created',now());
   }
-  private async transitionRun(db: Db, id: string, from: Run['status'], to: Run['status'], reason: string, error?: string): Promise<boolean> {
+  private async transitionRun(db: Db, id: string, from: Run['status'], to: Run['status'], reason: string, error?: string,failure?:ExecutionFailure): Promise<boolean> {
     const owner=await db.one(`SELECT task_id FROM ${db.table('media_workflow_runs')} WHERE id=?`,[id]);
     if(!owner)return false;await this.lockedTask(db,owner.task_id);
     const locked=await db.exec(`UPDATE ${db.table('media_workflow_runs')} SET status=status WHERE id=? AND status=?`,[id,from]);
@@ -463,6 +464,7 @@ export class Store {
     if (!current) return false;
     if(current.operation==='delegate'&&to==='succeeded'){const w=await readWorkspace(db,current.taskId);const task=w.agentTasks.find(a=>a.id===current.agentTaskId&&a.runId===id);if(current.cancelRequestedAt||task?.status==='cancelled'){to='interrupted';reason='cancelled_late_completion';error='专家已取消，迟到成功响应不会恢复工作';}else if(!task?.summary){to='failed';error='专家未登记结果，不能标记完成';}}
     const run: Run={...current,status:to,updatedAt:now()};
+    if(failure&&['failed','unknown'].includes(to))run.failure=failure;else if(to==='succeeded')delete run.failure;
     if(error)run.error=error;else delete run.error;
     await db.exec(`UPDATE ${db.table('media_workflow_runs')} SET status=?,body=? WHERE id=?`,[to,JSON.stringify(run),id]);
     await projectRun(db,run);await recordRunEvent(db,run,reason,run.updatedAt);
@@ -888,16 +890,16 @@ export class Store {
     const row=await this.db.one(`SELECT input_snapshot FROM ${this.db.table('media_workflow_runs')} WHERE id=? AND task_id IN (${this.activeTaskIds()})`,[id]);
     return row?JSON.parse(row.input_snapshot):undefined;
   }
-  async finishRun(id: string, status: Run['status'], error?: string,reason='finished') {
+  async finishRun(id: string, status: Run['status'], error?: string,reason='finished',failure?:ExecutionFailure) {
     await this.db.transaction(async db=>{
       const run=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=?`,[id]));
       if(!run)return;
       if(reason==='finished'&&executionOperation(run.operation)&&['running','unknown'].includes(run.status))
-        await this.recordExecutionCompletion(db,run,status,error);
-      else await this.transitionRun(db,id,'running',status,reason,error);
+        await this.recordExecutionCompletion(db,run,status,error,failure);
+      else await this.transitionRun(db,id,'running',status,reason,error,failure);
     });
   }
-  private async recordExecutionCompletion(db:Db,run:Run,status:Run['status'],error?:string) {
+  private async recordExecutionCompletion(db:Db,run:Run,status:Run['status'],error?:string,failure?:ExecutionFailure) {
     if(run.status===status){
       if(status!=='unknown')return false;
       const previous=await db.one(`SELECT 1 FROM ${db.table('media_workflow_run_events')} WHERE run_id=?
@@ -905,21 +907,22 @@ export class Store {
       if(previous)return false;
       // This receipt changes dispatch knowledge without waking the coordinator a second time.
       run.updatedAt=now();if(error)run.error=error;else delete run.error;
+      if(failure)run.failure=failure;
       await db.exec(`UPDATE ${db.table('media_workflow_runs')} SET body=? WHERE id=?`,[JSON.stringify(run),run.id]);
       await projectRun(db,run);await recordRunEvent(db,run,'agent_completion',run.updatedAt);
     }else{
-      if(!await this.transitionRun(db,run.id,run.status,status,'agent_completion',error))return false;
+      if(!await this.transitionRun(db,run.id,run.status,status,'agent_completion',error,failure))return false;
     }
     return true;
   }
-  async completeExecution(taskId:string,id:string,status:Run['status'],error?:string) {
+  async completeExecution(taskId:string,id:string,status:Run['status'],error?:string,failure?:ExecutionFailure) {
     return this.db.transaction(async db=>{
       const run=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[id,taskId]));
       if(!run||!executionOperation(run.operation))throw new ApiError(404,'RUN_NOT_FOUND','未找到对应的执行运行');
       await this.lockedTask(db,taskId);
       if(run.status===status&&status!=='unknown')return false;
       if(!['running','unknown'].includes(run.status))throw new ApiError(409,'RUN_FINISHED','运行状态与回写不符');
-      return this.recordExecutionCompletion(db,run,status,error);
+      return this.recordExecutionCompletion(db,run,status,error,failure);
     });
   }
   private async nodeRunsFor(db:Db,task:Task):Promise<NodeRun[]> {

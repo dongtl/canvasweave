@@ -16,6 +16,7 @@ from .tool_schemas import BindInputArgs, FlowValue, PatchOperation
 from .v2 import build_patch, validate_executable_graph
 from .workflow_advisories import image_workflow_advisories
 from .canvas_content_tools import build_canvas_content_tools
+from .execution_preflight import inspect_execution_inputs
 
 
 _ACCEPTANCE_REJECTIONS = {
@@ -302,10 +303,11 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
             warnings = image_workflow_advisories(snap['task']['graph'], order)
             needs_adjustment = [item for item in warnings
                                 if item['code'] in {'DOCUMENT_TEXT_AS_IMAGE_PROMPT', 'PRESERVE_WITHOUT_REFERENCE'}]
-            return json.dumps({'valid': True, 'revision': snap['task']['revision'],
-                               'readyForAgentRun': not needs_adjustment,
-                               'agentRunStatus': 'needs_adjustment' if needs_adjustment else 'ready',
-                               'checkedNodeIds': order, 'warnings': warnings}, ensure_ascii=False)
+            inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
+            return json.dumps({'valid':not inspection['failures'], 'revision': snap['task']['revision'],
+                               'readyForAgentRun': not needs_adjustment and not inspection['failures'],
+                               'agentRunStatus': 'needs_adjustment' if needs_adjustment or inspection['failures'] else 'ready',
+                               'warnings': warnings,**inspection}, ensure_ascii=False)
         except ValueError as exc:
             return json.dumps({'valid': False, 'revision': snap['task']['revision'],
                                'readyForAgentRun': False, 'agentRunStatus': 'invalid',
@@ -374,6 +376,11 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
                                                         image_model_name=image_model_id)
             except ValueError as exc:
                 return 'Workflow is not executable: ' + redact(str(exc))[:500]
+            inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
+            if inspection['failures']:
+                raise ToolException(json.dumps({'submitted':False,
+                    'status':'needs_verification' if any(item['recovery']=='verify' for item in inspection['failures']) else 'needs_adjustment',
+                    **inspection,'message':'未提交。读取具体失败、实际输入与节点能力，按原目标修正计划或输入后重新校验，保留已有结果。提交结果未知时先核实，不重复执行。'},ensure_ascii=False))
             raw_document_prompts = [item for item in image_workflow_advisories(snap['task']['graph'], order)
                                     if item['code'] in {'DOCUMENT_TEXT_AS_IMAGE_PROMPT', 'PRESERVE_WITHOUT_REFERENCE'}]
             if raw_document_prompts:

@@ -22,6 +22,7 @@ from .node_definitions import HANDLERS, get_definition, list_definitions, regist
 from .runtime_control import RunInterrupted
 from .tool_schemas import valid_selector_segment
 from .canvas_execution import validate_reuse_outputs, consumed_image_versions
+from .execution_failure import execution_failure
 
 _TEMPLATE = re.compile(r'\{\{\s*([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\s*\}\}')
 _SIZE_PART = r'(?:[1-9][0-9]{0,4}|\{\{\s*[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*\}\})'
@@ -421,6 +422,22 @@ def _resolve(value, outputs):
     return _walk(outputs[selector[0]], selector[1:])
 
 
+def resolve_node_inputs(node, outputs, assets, task_id):
+    """Shared pure resolution for execution and pre-admission diagnostics."""
+    definition=get_definition(node['type'],node.get('definitionVersion',1))
+    data=node.get('data') or {};values=data.get('inputsValues') or {}
+    inputs={key:_resolve(value,outputs) for key,value in values.items()}
+    for key,schema in definition['inputSchema']['properties'].items():
+        if key not in inputs or schema['extra']['binding']!='inputsValues':continue
+        if values[key]['type']=='collection':
+            if not _collection_item_matches(inputs[key],schema):raise ValueError(f'Resolved collection items do not match input schema: {node["id"]}.{key}')
+        elif not _json_type(inputs[key],schema):raise ValueError(f'Resolved input type mismatch: {node["id"]}.{key}')
+        _validate_collection_assets(inputs[key],assets,task_id)
+    config={**definition['defaults']['config'],**(data.get('config') or {})}
+    config={key:_render_template(value,outputs) if isinstance(value,str) else value for key,value in config.items()}
+    return config,inputs
+
+
 def _control_order(execution_order, incoming):
     """Include control ancestors even when a pinned output ends execution traversal."""
     order, seen = [], set()
@@ -511,12 +528,13 @@ class V2Executor:
             node = next(item for item in graph['nodes'] if item['id'] == exc.node_id)
             definition = get_definition(node['type'], node.get('definitionVersion', 1))
             config = {**definition['defaults']['config'], **((node.get('data') or {}).get('config') or {})}
-            record = self._save(run, node, {}, 'failed', error=str(exc)[:500], config=config)
+            failure=execution_failure(exc,phase='validation',node=node,paid=node['type'] in _PAID)
+            record = self._save(run, node, {}, 'failed', error=str(exc)[:500], config=config,failure=failure)
             event('node.failed', 'Node preflight failed', level='error', error=exc,
                   nodeId=exc.node_id, nodeType=node['type'], nodeRunId=record['id'], status='failed')
-            return {'status': 'failed', 'message': str(exc)[:500]}
+            return {'status': 'failed', 'message': str(exc)[:500], 'failure':failure}
         except ValueError as exc:
-            return {'status': 'failed', 'message': str(exc)[:500]}
+            return {'status': 'failed', 'message': str(exc)[:500], 'failure':execution_failure(exc,phase='validation')}
         forced = targets
         snap = self.api.snapshot(task_id)
         assets = {a['id']: a for a in snap.get('assets', [])}
@@ -535,7 +553,7 @@ class V2Executor:
                             except ValueError as exc:
                                 raise ValueError(f'{node_id}.{key}: {exc}') from None
         except ValueError as exc:
-            return {'status': 'failed', 'message': str(exc)[:500]}
+            return {'status': 'failed', 'message': str(exc)[:500], 'failure':execution_failure(exc,phase='validation')}
         history = snap.get('nodeRuns', [])
         outputs, active_ports = {}, {}
 
@@ -576,25 +594,15 @@ class V2Executor:
             definition = get_definition(node['type'], node.get('definitionVersion', 1))
             started = perf_counter()
             record = None
+            phase = 'validation'
             data = node.get('data') or {}
             config = {**definition['defaults']['config'], **(data.get('config') or {})}
             inputs = {}
             try:
                 values = data.get('inputsValues') or {}
-                inputs = {key: _resolve(value, outputs) for key, value in values.items()}
+                config,inputs = resolve_node_inputs(node,outputs,assets,task_id)
                 self._canvas_image_inputs = consumed_image_versions(
                     values, inputs, outputs, assets, run.get('canvasAction'))
-                for key, schema in definition['inputSchema']['properties'].items():
-                    if key not in inputs or schema['extra']['binding'] != 'inputsValues':
-                        continue
-                    if values[key]['type'] == 'collection':
-                        if not _collection_item_matches(inputs[key], schema):
-                            raise ValueError(f'Resolved collection items do not match input schema: {node_id}.{key}')
-                        _validate_collection_assets(inputs[key], assets, task_id)
-                    elif not _json_type(inputs[key], schema):
-                        raise ValueError(f'Resolved input type mismatch: {node_id}.{key}')
-                config = {key: _render_template(value, outputs) if isinstance(value, str) else value
-                          for key, value in config.items()}
                 purpose = ('vision' if inputs.get('images') else 'main') if node['type'] == 'llm' else (
                     'imageEdit' if node['type'] == 'image.edit' else 'imageGenerate')
                 model_profile = (run.get('modelSnapshot', {}).get('profiles') or {}).get(purpose) if node['type'] in _PAID else None
@@ -612,14 +620,17 @@ class V2Executor:
                     result = prior.get('outputs') or {}
                     self._save(run, node, inputs, 'succeeded', result, fingerprint, config=config)
                 else:
+                    phase = 'persistence'
                     record = self._save(run, node, inputs, 'running', None, fingerprint, config=config)
                     event('node.start', 'Node execution started', nodeId=node_id, nodeType=node['type'],
                           nodeRunId=record['id'])
+                    phase = 'execution'
                     result = self._execute(node, config, inputs, task_id, assets, record, run)
                     # Preserve a paid result before the final ledger write. A
                     # failed write must never make this charge look retryable.
                     if node['type'] in _PAID:
                         record['outputs'] = result
+                    phase = 'persistence'
                     self._save(run, node, inputs, 'succeeded', result, fingerprint, record=record, config=config)
                 outputs[node_id] = result
                 activate(node_id, result)
@@ -637,16 +648,17 @@ class V2Executor:
             except Exception as exc:
                 status = 'unknown' if isinstance(exc, UnknownSubmission) or (record and record.get('outputs')) else 'failed'
                 message = safe_error(exc)['message'][:500]
+                failure=execution_failure(exc,phase=phase,node=node,inputs=inputs,record=record,paid=node['type'] in _PAID)
                 self._save(run, node, inputs, status, record.get('outputs') if record else None,
-                           record=record, error=message, config=config)
+                           record=record, error=message, config=config,failure=failure)
                 event('node.failed', 'Node execution failed', level='error', error=exc,
                       nodeId=node_id, nodeType=node['type'], nodeRunId=record['id'] if record else None,
                       status=status, duration_ms=round((perf_counter()-started)*1000))
-                return {'status': status, 'message': message}
+                return {'status': status, 'message': message, 'failure':failure}
         self.ensure_running()
         return {'status': 'succeeded', 'message': ''}
 
-    def _save(self, run, node, inputs, status, outputs=None, input_hash=None, *, record=None, error=None, config=None):
+    def _save(self, run, node, inputs, status, outputs=None, input_hash=None, *, record=None, error=None, config=None,failure=None):
         stamp = _timestamp()
         row = record or {'id': str(uuid.uuid4()), 'runId': run['id'], 'taskId': run['taskId'],
                          'nodeId': node['id'], 'nodeType': node['type'],
@@ -658,6 +670,7 @@ class V2Executor:
         if input_hash: row['inputHash'] = input_hash
         if outputs is not None: row['outputs'] = outputs
         if error: row['error'] = error
+        if failure: row['failure'] = failure
         if status != 'running': row['finishedAt'] = stamp
         self.api.save_node_run(run['taskId'], run['id'], row)
         return row

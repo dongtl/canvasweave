@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Asset, ConversationEvent, GraphOperation, InputValue, Message, NodeRun, ResultRef, Task, Workflow, WorkflowNode } from './contracts.js';
 import {redactDiagnostic} from './activity-redaction.js';
 import {canvasNodeSize, findNodePosition, layoutSources} from './canvas-layout.js';
+import {isExecutionFailure} from './execution-failure.js';
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
@@ -173,7 +174,8 @@ export function validateNodeRun(raw: unknown): NodeRun {
     (raw.outputs !== undefined && !object(raw.outputs)) || (raw.config !== undefined && !object(raw.config)) || !nonempty(raw.startedAt, 80) || !Number.isFinite(Date.parse(raw.startedAt)) ||
     (raw.finishedAt !== undefined && (!nonempty(raw.finishedAt, 80) || !Number.isFinite(Date.parse(raw.finishedAt)))) ||
     (raw.inputHash !== undefined && !nonempty(raw.inputHash, 256)) ||
-    (raw.error !== undefined && (typeof raw.error !== 'string' || raw.error.length > 10000))) fail('INVALID_NODE_RUN', 'Node execution record is invalid');
+    (raw.error !== undefined && (typeof raw.error !== 'string' || raw.error.length > 10000)) ||
+    (raw.failure!==undefined&&(!isExecutionFailure(raw.failure)||(raw.failure.nodeId!==undefined&&raw.failure.nodeId!==raw.nodeId)))) fail('INVALID_NODE_RUN', 'Node execution record is invalid');
   return raw as unknown as NodeRun;
 }
 export function applyOperations(task: Task, operations: unknown): Task {

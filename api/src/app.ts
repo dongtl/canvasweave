@@ -18,6 +18,7 @@ import {AgentExecutionClient, type AgentExecutionResponse} from './agent-http.js
 import {canvasNodeSize, findNodePosition, layoutSources} from './canvas-layout.js';
 import {ModelService} from './models.js';
 import {registerModelRoutes} from './model-routes.js';
+import {isExecutionFailure} from './execution-failure.js';
 
 export interface AppConfig {
   models?:ModelService;
@@ -429,10 +430,12 @@ export async function createApp(config: AppConfig = {}) {
     const input=body(req),status=input.status;
     if(status!=='succeeded'&&status!=='failed'&&status!=='interrupted'&&status!=='unknown')return fail('INVALID_RUN','执行结果状态无效');
     if(input.message!==undefined&&typeof input.message!=='string')return fail('INVALID_RUN','执行结果说明无效');
+    if(input.failure!==undefined&&!isExecutionFailure(input.failure))return fail('INVALID_RUN','执行故障信息无效');
     const error=status!=='succeeded'&&typeof input.message==='string'?
       (logger.redact?logger.redact(input.message):scrubText(input.message,[config.internalToken??''])).trim().slice(0,500):undefined;
     const {taskId,runId}=req.params;
-    if(await store.completeExecution(taskId,runId,status,error)){
+    const failure=input.failure===undefined?undefined:{...input.failure,message:(logger.redact?logger.redact(input.failure.message):scrubText(input.failure.message,[config.internalToken??''])).slice(0,1000)};
+    if(await store.completeExecution(taskId,runId,status,error,failure)){
       emit(taskId,'run.updated',await store.getRun(runId));
       emit(taskId,'workspace.updated',await store.workspace(taskId));
     }
@@ -630,7 +633,7 @@ export async function createApp(config: AppConfig = {}) {
           } else {
             const result = await response.json() as ExecuteResponse;
             if (signal.aborted) throw new Error('API is shutting down');
-            if (!result || !['succeeded', 'failed', 'unknown','interrupted'].includes(result.status)) await store.finishRun(run.id, 'unknown', 'Agent response was invalid','dispatch_unconfirmed');
+            if (!result || !['succeeded', 'failed', 'unknown','interrupted'].includes(result.status)||(result.failure!==undefined&&!isExecutionFailure(result.failure))) await store.finishRun(run.id, 'unknown', 'Agent response was invalid','dispatch_unconfirmed');
             else {
               let error: string | undefined;
               if (result.status !== 'succeeded') {
@@ -640,7 +643,8 @@ export async function createApp(config: AppConfig = {}) {
                 error = detail || (result.status === 'unknown' ? '处理结果尚不确定，请核实后再重试。' : '处理未完成，已保存的资料和结果仍然保留。');
                 logger.warn('agent.execution_failed', 'Agent 执行未完成', { requestId: run.id, runId: run.id, taskId: run.taskId, status: result.status, error });
               }
-              await store.finishRun(run.id, result.status, error);
+              const failure=result.failure?{...result.failure,message:(logger.redact?logger.redact(result.failure.message):scrubText(result.failure.message,[config.internalToken??''])).slice(0,1000)}:undefined;
+              await store.finishRun(run.id, result.status, error,'finished',failure);
             }
           }
         } catch (error) {
