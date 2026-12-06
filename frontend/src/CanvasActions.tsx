@@ -10,6 +10,7 @@ import { OperationPicker } from "./OperationPicker";
 import { Modal } from "./dialogs";
 import { ResultSources } from "./ResultSources";
 import {resultModelReceipt,resultRecord} from './result-sources';
+import {creationVisibility} from './creation-presentation';
 import type {DownstreamSource} from "./downstream-binding";
 import { friendlyRunError } from "./run-notice";
 import { ConfigInput } from "./NodeFields";
@@ -36,6 +37,7 @@ export function CanvasActions(p:Props) {
   const flight=useRef(false);
   useEffect(()=>{if(p.openResult){setError("");setPanel({kind:"result",...p.openResult});}},[p.openResult]);
   const images=p.snapshot.canvasImages??[], single=p.selected.length===1?p.selected[0]:undefined;
+  const visibility=creationVisibility(p.snapshot.task.graph,images);
   const image=images.find(i=>i.id===panel?.id);
   function open(next:Panel|null){if(flight.current)return;setError("");setPanel(next);}
   const close=()=>open(null);
@@ -69,14 +71,15 @@ export function CanvasActions(p:Props) {
   return <>
     <div className="content-toolbar" aria-label={tr("图片操作")}>
       <div className="canvas-heading">
-        <div className="canvas-heading-title"><strong>{single?single.label:p.selected.length?tr("已选择 {count} 张图片",{count:p.selected.length}):p.relations?tr('高级编排'):tr("创作画布")}</strong>{single?<span>{tr('当前使用 V{version}',{version:single.current.version})}</span>:!p.selected.length&&<span>{p.relations?tr("{count} 个节点",{count:p.nodeCount}):tr('{count} 项作品与素材',{count:p.nodeCount})}</span>}</div>
+        <div className="canvas-heading-title"><strong>{single?single.label:p.selected.length?tr("已选择 {count} 张图片",{count:p.selected.length}):p.relations?tr('高级编排'):tr("创作画布")}</strong>{single?<span>{tr('当前使用 V{version}',{version:single.current.version})}</span>:!p.selected.length&&<span>{p.relations?tr("{count} 个节点",{count:p.nodeCount}):tr('{count} 个内容卡片',{count:p.nodeCount})}</span>}</div>
         <div className="canvas-view-actions">
           <button aria-pressed={p.multiple} aria-label={tr("多选")} title={tr("多选")} onClick={p.toggleMultiple}><Images size={14}/><span>{tr("多选")}</span></button>
-          <button aria-label={p.relations?tr("返回创作视图"):tr("查看处理关系")} onClick={()=>p.relations?p.toggleRelations():single?open({kind:'sources',id:single.id,assetId:single.current.assetId}):setNotice(tr('先选中一张作品，再查看它的来源与关系。'))}><GitBranch size={14}/><span>{p.relations?tr("返回创作视图"):tr("查看处理关系")}</span></button>
+          <button aria-label={p.relations?tr("返回创作视图"):tr("查看完整流程")} onClick={p.toggleRelations}><GitBranch size={14}/><span>{p.relations?tr("返回创作视图"):tr("查看完整流程")}</span></button>
           {!!p.selected.length&&<button onClick={()=>{p.clear();setNotice("");}} aria-label={tr("取消选择")}><X size={15}/></button>}
         </div>
         {p.controls}
       </div>
+      {!p.relations&&(visibility.hiddenNodes>0||visibility.hiddenEdges>0)&&<p className="creation-flow-hint">{tr('创作视图已收起 {nodes} 个流程节点和 {edges} 条连线，素材与解析结果仍保留。',{nodes:visibility.hiddenNodes,edges:visibility.hiddenEdges})}<span>{tr('查看完整流程可见处理步骤；选图后查看来源可见实际参考素材。')}</span></p>}
       {single&&<div className="action-strip">
         <button onClick={()=>open({kind:"replace",id:single.id})}><Replace/>{tr("替换图片")}</button>
         <button onClick={()=>edit(single)}><Sparkles/>{tr("AI 修改")}</button><button onClick={()=>togglePicker("layout")}><Type/>{tr("添加文字")}</button>

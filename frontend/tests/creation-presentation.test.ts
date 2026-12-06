@@ -27,3 +27,10 @@ test('legacy editing retains data and edge edits while explicit hidden manual ta
  assert.equal(p.revealCreationTarget(graph,[image],['text']),true);
  assert.equal(p.revealCreationTarget(graph,[image],['work']),false);
 });
+
+test('creation visibility explains retained preparation steps and edges without changing saved flow or fixed material bindings',()=>{
+ assert.equal(typeof p.creationVisibility,'function');const before=JSON.stringify(graph);
+ assert.deepEqual(p.creationVisibility(graph,[image]),{visibleNodes:1,hiddenNodes:3,hiddenEdges:3,totalNodes:4});
+ assert.equal(JSON.stringify(graph),before);
+ const legacy={...graph,schemaVersion:1};assert.deepEqual(p.creationVisibility(legacy,[]),{visibleNodes:4,hiddenNodes:0,hiddenEdges:0,totalNodes:4});
+});

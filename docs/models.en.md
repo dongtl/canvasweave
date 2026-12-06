@@ -12,6 +12,8 @@ Saving does not invoke a provider or run paid tests. The key is sent only in the
 
 New connections are merged with administrator configuration without overwriting environment files, existing profiles or historical snapshots. Purpose selection uses version checks; compare the latest settings after a conflict. The environment and manifest configuration below remains supported.
 
+Advanced controls filter protocols for direct providers and retain every existing adapter for gateways. Enabling vision or references requires an actual per-model image limit. The form's caps of 20/100 are local configuration bounds, not provider guarantees. Editing without additional references uses one base image. Fields without a corresponding model ID are omitted. Image gateways also require explicit single-submission confirmation. Editing options and reading validation guidance do not run model tests.
+
 ## Choose a setup
 
 | Setup | What to configure | Intended use |

@@ -20,6 +20,10 @@ If submission is interrupted, **Check and continue this creation** reuses this p
 
 **View sources and relationships** opens read-only evidence for that image version. Current downstream links describe the current plan; actual reference use is established by execution evidence. Choose **Enter advanced workflow** to edit the full graph.
 
+Create view explains how many nodes and connections it hides. Choose **View complete workflow** above the canvas or **Advanced workflow** at the top to see uploaded inputs, document extraction and every saved processing step. No image selection is required. Switching views neither removes nodes nor reruns processing.
+
+Workflow connections describe step relationships. Fixed material versions are retained in image inputs and source evidence and may have no dynamic connection. To check which materials a particular image actually used, select it and choose **View sources**; connection counts alone do not establish reference use.
+
 Recovery cards distinguish automatic recovery, missing information, model configuration and uncertain outcomes. Follow their next action. **Verify original request** refreshes existing records without submitting a new image request. Details retain the failures and corrections.
 
 For example:

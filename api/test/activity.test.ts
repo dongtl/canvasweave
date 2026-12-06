@@ -19,6 +19,12 @@ test('一个用户目标汇总对话、执行、跟进与子任务',()=>{
   const result=projectActivity(d,d.goals[0]);
   assert.equal(result.runs.length,4);assert.equal(result.status,'succeeded');
 });
+
+test('stage title origins distinguish system fallbacks from authored plans with identical wording',()=>{
+ const d=fixture();assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'system');
+ d.goals[0].plan=[{id:'custom',title:'理解与沟通'}];assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'plan');
+ d.goals[0].plan=[{id:'untitled'}];assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'system');
+});
 test('未知提交不会被后续回复成功覆盖；停止仍保留未知警示',()=>{
   const d=fixture();d.runs.push({...d.runs[0],id:'external',operation:'execute',status:'unknown'});
   assert.equal(projectActivity(d,d.goals[0]).status,'needs_verification');

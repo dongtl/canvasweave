@@ -3,7 +3,8 @@ type Input=Pick<ActivityDetail,'status'|'outputCount'|'pendingIssueCount'|'resol
 export function recoveryPresentation(a:Input){
  const pending=a.issues?.filter(i=>i.state==='open')??[];
  const unknown=a.unresolvedSubmission||a.status==='needs_verification'||pending.some(i=>i.submission==='unknown'&&i.phase!=='review'&&!['EXECUTION_FAILED','HISTORICAL_REASON_MISSING','TOOL_FAILED'].includes(i.code));
- const base={outputCount:a.outputCount,stage:a.stages?.find(s=>['running','queued'].includes(s.status))?.title};
+ const currentStage=a.stages?.find(s=>['running','queued'].includes(s.status));
+ const base={outputCount:a.outputCount,stage:currentStage?.title,stageTitleSource:currentStage?.titleSource};
  const continuation=a.legacy&&a.canContinue===false?{action:'details',label:'查看失败步骤并调整'} as const:{action:'continue',label:'补充要求或调整范围'} as const;
  if(unknown)return {...base,kind:'verify',title:'先核实原请求的结果',impact:'请求可能已经执行。已有成果保留，核实前不会自动重复生成。',action:'refresh',label:'核实原请求'} as const;
  const active=['running','queued','reviewing'].includes(a.status);

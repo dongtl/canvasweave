@@ -36,6 +36,7 @@ try{
   let editRun, updateRun;
   const run=(kind,targets,extra={})=>{const row={id:"r"+(runs.length+1),taskId:id,operation:"execute",scope:"node",targetNodeIds:targets,status:"running",createdAt:new Date(Date.now()+runs.length*1000).toISOString(),updatedAt:now,canvasAction:{kind,contentId:images[1].id,sourceSelections:{[images[1].id]:{assetId:images[1].current.assetId}},...extra}};runs.push(row);return row;};
   const fulfill=(route,value)=>route.fulfill({json:value});
+  const activity=()=>({id:'legacy:r1',title:'Fixture activity',requirement:'TEST ONLY',status:'running',legacy:true,outputCount:images.length,pendingIssueCount:0,resolvedIssueCount:0,unresolvedSubmission:false,createdAt:now,updatedAt:now,canStop:true,canContinue:false,requirements:[],runs,stages:[{id:'system',title:'理解与沟通',titleSource:'system',status:'running',runIds:[],nodeIds:[],attempts:[]},{id:'authored',title:'理解与沟通',titleSource:'plan',status:'queued',runIds:[],nodeIds:[],attempts:[]}],outputs:[],sources:[],issues:[],openQuestions:[],historyFrozen:false,currentInputsChanged:false,notices:[]});
   await page.route("**/api/**",async route=>{
     const req=route.request(),url=new URL(req.url()),path=decodeURIComponent(url.pathname);
     if(path==="/api/diagnostics/frontend")return fulfill(route,{accepted:true});
@@ -51,8 +52,8 @@ try{
       if(path==="/api/node-definitions")return fulfill(route,{definitions:defs});
       if(path.endsWith("/canvas-updates"))return fulfill(route,{plan:{scopeHash:"p",contentId:images[1].id,source:images[1].current,items:[{nodeId:"fusion",label:"融合结果",dependencies:[],nodeType:"image.generate",modelCalls:1,localTasks:0},{nodeId:"zip",label:"打包",dependencies:["fusion"],nodeType:"tool.export",modelCalls:0,localTasks:1}]}});
       if(path.endsWith("/conversation-events"))return fulfill(route,{events:[]});
-      if(path.endsWith('/activities'))return fulfill(route,{activities:[]});
-      if(path.includes('/activities/'))return fulfill(route,{id:path.split('/').at(-1),title:'Fixture activity',requirement:'TEST ONLY',status:'running',legacy:true,outputCount:images.length,pendingIssueCount:0,resolvedIssueCount:0,unresolvedSubmission:false,createdAt:now,updatedAt:now,canStop:true,canContinue:false,requirements:[],runs,stages:[],outputs:[],sources:[],issues:[],openQuestions:[],historyFrozen:false,currentInputsChanged:false,notices:[]});
+      if(path.endsWith('/activities'))return fulfill(route,{activities:runs.length?[activity()]:[]});
+      if(path.includes('/activities/'))return fulfill(route,{...activity(),id:path.split('/').at(-1)});
       return route.fulfill({status:404,json:{}});
     }
     if(path.endsWith("/uploads")){const a=asset("uploaded","fixture-upload.png",undefined,"source");assets.push(a);task.revision++;return fulfill(route,{assets:[a],task});}
@@ -119,7 +120,7 @@ try{
   assert.equal(await dialog.getByText("后续修改的实时配置").count(),0);check("comparison uses original producing NodeRun prompt");await shot("desktop-compare");await button("保留为候选").click();await dialog.waitFor({state:"hidden"});assert.equal(images[1].current.assetId,"amber");
   await toolbar.getByRole("button",{name:/查看版本/}).click();await dialog.locator(".version-row").filter({hasText:"V4"}).click();await button("对比候选").click();await button("使用这个版本").click();await dialog.waitFor({state:"hidden"});assert.equal(images[1].current.assetId,"candidate");
   assert.equal(await page.locator('[data-node-id="hidden-edit"]').count(),0);
-  const beforeSources=commandLog.length;await toolbar.getByRole("button",{name:"查看处理关系"}).click();await dialog.getByRole('button',{name:'进入高级编排',exact:true}).waitFor();assert.equal(commandLog.length,beforeSources);await dialog.getByRole('button',{name:'进入高级编排',exact:true}).click();await page.locator('[data-node-id="hidden-edit"]').first().waitFor();
+  const beforeSources=commandLog.length;await toolbar.getByRole("button",{name:"查看来源",exact:true}).click();await dialog.getByRole('button',{name:'进入高级编排',exact:true}).waitFor();assert.equal(commandLog.length,beforeSources);await dialog.getByRole('button',{name:'返回画布',exact:true}).click();await toolbar.getByRole('button',{name:'取消选择',exact:true}).click();await toolbar.getByRole('button',{name:'查看完整流程',exact:true}).click();await page.locator('[data-node-id="hidden-edit"]').first().waitFor();assert.equal(commandLog.length,beforeSources);
   const card=page.locator('.flow-node[data-node-id="source"]');
   await card.locator("summary").filter({hasText:"快速编辑"}).click();
   const savedGraph=page.waitForResponse(r=>r.url().endsWith("/graph")&&r.request().method()==="PATCH");
@@ -127,6 +128,7 @@ try{
   await savedGraph;assert(graph.nodes.some(n=>n.id==="hidden-edit"));assert(graph.edges.some(e=>e.targetNodeID==="hidden-edit"));
   check("editing a visible card retains hidden candidate and edges");
   await toolbar.getByRole("button",{name:"返回创作视图"}).click();
+  await pick(1);
   check("historical base pinned, current preserved until use, candidate relation view toggles without graph writes");
   await toolbar.getByRole("button",{name:/更新后续结果/}).click();const boxes=dialog.getByRole("checkbox");await boxes.first().uncheck();assert.equal(await boxes.nth(1).isChecked(),false);await boxes.nth(1).check();assert.equal(await boxes.first().isChecked(),true);await shot("desktop-scope");
   await button("更新 2 项结果").click();await dialog.getByText("处理中",{exact:true}).waitFor();updateRun.status="failed";nodeRuns.push(...["fusion","zip"].map((nodeId,i)=>({id:nodeId,nodeId,runId:updateRun.id,taskId:id,status:i?"failed":"succeeded",startedAt:now,inputs:{}})));await button("重试失败项 (1)").waitFor();await shot("desktop-partial");await button("重试失败项 (1)").click();await button("返回画布").click();
@@ -189,5 +191,7 @@ try{
   for(let i=0;i<2;i++)await page.locator("button[data-cited-content]").filter({hasText:"第 "+(i+1)+" 张"}).first().waitFor();
   check("same-file slots, scoped historical citation and saved message chips retain exact positions and true asset version");
   assert.deepEqual(gridPreview,[{contentId:images[0].id,assetId:"sky",version:8},{contentId:images[1].id,assetId:"candidate",version:32}]);
+  await page.locator('.language-switcher select').first().selectOption('en');await page.getByRole('button',{name:'Task history',exact:true}).click();await page.locator('.activity-table-row').first().click();await page.locator('.recovery-stage').waitFor();assert((await page.locator('.recovery-stage').innerText()).includes('Understanding and discussion'));
+  await page.locator('.activity-detail-tabs button').nth(1).click();const stageTitles=await page.locator('.activity-stage h3').allTextContents();assert.deepEqual(stageTitles,['Understanding and discussion','理解与沟通']);await page.locator('.language-switcher select').first().selectOption('zh-CN');assert.equal(await page.locator('.activity-stage h3').first().innerText(),'理解与沟通');check('system stage translation is shared by recovery and activity details; authored plan titles remain untouched');
   assert.deepEqual(errors,[]);await writeFile(join(out,"browser-report.json"),JSON.stringify({mode:"browser-fixture-test-only",checks,errors},null,2));
 }finally{await browser?.close();await site.close();assert.equal(dirname(resolve(cacheDir)),resolve(tmpdir()));assert(basename(cacheDir).startsWith("canvas-browser-vite-"));await rm(cacheDir,{recursive:true,force:true,maxRetries:5});}

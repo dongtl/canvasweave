@@ -8,3 +8,13 @@
 .canvas-panel{position:relative}
 
 .creative-canvas .node-content-images:has(.image-tile:nth-child(2)){grid-template-columns:repeat(2,minmax(0,1fr))}.creative-canvas .node-content-images:has(.image-tile:nth-child(2)) .image-slot img{height:135px;max-height:135px}
+
+.model-connection .connection-field-help{grid-column:1/-1;font-size:12px;color:#647084;line-height:1.6}
+.model-connection label small{font-weight:400;color:#647084;font-size:12px;line-height:1.6}
+.connection-guidance{padding:12px 14px;border-radius:6px;background:#fff7e8;color:#95600a;font-size:12px;line-height:1.6}
+.connection-guidance p{margin:4px 0;color:inherit}
+.content-toolbar .creation-flow-hint{display:flex;flex-wrap:wrap;gap:4px 12px;color:#647084;font-size:11px;line-height:1.6}
+.creation-flow-hint span{color:#7a8698}
+.recovery-banner.compact.recovered{flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding-block:8px}
+.recovery-banner.compact.recovered .recovery-actions button{padding:4px 8px;font-size:12px}
+@media(max-width:779px){.recovery-banner.compact.recovered{flex-wrap:wrap}.creation-flow-hint span{display:none}}

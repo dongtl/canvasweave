@@ -1,4 +1,4 @@
-import type {Asset,ActivityDetail,ActivityIssue,ActivityOutput,ActivitySource,ActivityStatus,ConversationEvent,DeliveryReport,Goal,NodeRun,Run,Task,TaskEvent,Workflow} from './contracts.js';
+import type {Asset,ActivityDetail,ActivityIssue,ActivityOutput,ActivitySource,ActivityStage,ActivityStatus,ConversationEvent,DeliveryReport,Goal,NodeRun,Run,Task,TaskEvent,Workflow} from './contracts.js';
 import {redactDiagnostic,redactActivityContent} from './activity-redaction.js';
 export {redactDiagnostic} from './activity-redaction.js';
 import {createHash} from 'node:crypto';
@@ -185,12 +185,12 @@ export function projectActivity(data:ActivityData,goal?:Goal,legacyRun?:Run):Act
   const identities=(r:DeliveryReport|undefined)=>JSON.stringify(r?.items.flatMap(i=>i.outputs.filter(o=>o.assetId).map(o=>[o.assetId,o.version])).sort());
   const reviewAvailable=!!goal&&!!reviewReport?.batches.length&&!other&&!pendingFor(goal)&&!goal.questions?.some(q=>q.status==='open')&&!currentInputsChanged&&identities(reviewReport)===identities(report)&&!['waiting_run','needs_plan'].includes(reviewReport.status);
   const taskRuns=runs.map(r=>({id:r.id,taskId:r.taskId,goalId:r.goalId,operation:r.operation,status:r.status,inputRevision:r.inputRevision,createdAt:r.createdAt,updatedAt:r.updatedAt,parentRunId:r.parentRunId,nodeId:r.nodeId,...(r.error?{error:redactDiagnostic(r.error)}:{})}));
-  const stages=(goal?.plan??[]).filter((p):p is Record<string,unknown>=>!!p&&typeof p==='object').map((p,i)=>{
+  const stages=(goal?.plan??[]).filter((p):p is Record<string,unknown>=>!!p&&typeof p==='object').map((p,i):ActivityStage=>{
     const runIds=Array.isArray(p.runIds)?p.runIds.filter((id):id is string=>typeof id==='string'&&runs.some(r=>r.id===id)):[];
     const nodeIds=Array.isArray(p.nodeIds)?p.nodeIds.filter((id):id is string=>typeof id==='string'):[];
-    return {id:String(p.id??i),title:String(p.title??'处理阶段'),status:runIds.length?String(p.status??'not_recorded'):'not_recorded',...(typeof p.reason==='string'?{reason:redactDiagnostic(p.reason)}:{}),runIds,nodeIds,attempts:stageAttempts(data,runIds,nodeIds)};
+    return {id:String(p.id??i),title:String(p.title??'处理阶段'),titleSource:p.title==null?'system':'plan',status:runIds.length?String(p.status??'not_recorded'):'not_recorded',...(typeof p.reason==='string'?{reason:redactDiagnostic(p.reason)}:{}),runIds,nodeIds,attempts:stageAttempts(data,runIds,nodeIds)};
   });
-  if(!stages.length)for(const run of runs)stages.push({id:run.id,title:({chat:'理解与沟通',execute:'执行画布',resume:'检查与跟进',delegate:'子任务',extract:'读取素材',generate:'制作图像',export:'导出成果'} as const)[run.operation],status:run.status,runIds:[run.id],nodeIds:run.nodeId?[run.nodeId]:[],attempts:stageAttempts(data,[run.id],run.nodeId?[run.nodeId]:[])});
+  if(!stages.length)for(const run of runs)stages.push({id:run.id,title:({chat:'理解与沟通',execute:'执行画布',resume:'检查与跟进',delegate:'子任务',extract:'读取素材',generate:'制作图像',export:'导出成果'} as const)[run.operation],titleSource:'system',status:run.status,runIds:[run.id],nodeIds:run.nodeId?[run.nodeId]:[],attempts:stageAttempts(data,[run.id],run.nodeId?[run.nodeId]:[])});
   return {id:goal?'goal:'+goal.id:'legacy:'+legacyRun!.id,goalId:goal?.id,title:requirement.slice(0,60),requirement,status,legacy:!goal,createdAt:goal?.createdAt??legacyRun!.createdAt,updatedAt:runs.map(r=>r.updatedAt).concat(goal?.updatedAt??[]).sort().at(-1)??legacyRun!.updatedAt,
     outputCount:currentCount,pendingIssueCount:issues.filter(i=>i.needsUserAction).length+(goal?.questions?.filter(q=>q.status==='open').length??0),resolvedIssueCount:issues.filter(i=>i.state==='resolved').length,unresolvedSubmission:runs.some(r=>r.status==='unknown'),
     canStop:!!goal&&goal.id===data.currentGoalId&&!ended,canContinue,continueBlockedReason:other?'当前项目还有未结束的任务，请先查看当前任务。':!canContinue?'任务尚未结束，补充指令会继续当前任务。':undefined,continuedFromGoalId:goal?.continuedFromGoalId,blockingActivityId:other?'goal:'+other.id:undefined,

@@ -15,6 +15,9 @@ export function creationGraph(graph:Workflow,images:CanvasImageView[]):Workflow 
   !hasWorks&&(imageNodes.has(n.id)||['input','source','document.extract'].includes(n.type))));
  return {...graph,nodes,edges:[]};
 }
+export function creationVisibility(graph:Workflow,images:CanvasImageView[]){
+ const visible=creationGraph(graph,images);return {visibleNodes:visible.nodes.length,hiddenNodes:graph.nodes.length-visible.nodes.length,hiddenEdges:graph.edges.length-visible.edges.length,totalNodes:graph.nodes.length};
+}
 /** Creation edits move the same nodes; hidden processing data/ports are never reserialized. */
 export function restoreCreationGraph(full:Workflow,visible:Workflow,previousVisibleIds:string[]):Workflow {
  if(full.schemaVersion!==2)return visible;
