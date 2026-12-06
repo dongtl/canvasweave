@@ -1,4 +1,7 @@
 export const enCreation:Record<string,string>={
+  "运行工作流": "Run workflow",
+  "当前型号最多支持 {max} 张参考图，请减少数量。": "This model supports at most {max} reference images. Reduce the count.",
+  " 已知型号上限：{max} 张。": " Known model limit: {max} images.",
   "请至少填写对话或图片生成模型 ID。": "Enter at least a conversation or image generation model ID.",
   "请选择当前服务支持的对话接口形式。": "Choose a conversation API format supported by this service.",
   "请选择当前服务支持的图片接口形式。": "Choose an image API format supported by this service.",

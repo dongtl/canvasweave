@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectActivity, activityGroups, redactDiagnostic} from '../src/activity.js';
 import type {ActivityData} from '../src/activity.js';
-import {projectGoal} from '../src/conversation-state.js';
+import {projectGoal,linkExecution} from '../src/conversation-state.js';
 
 const time='2026-12-03T00:00:00Z';
 function fixture():ActivityData {
@@ -24,6 +24,16 @@ test('stage title origins distinguish system fallbacks from authored plans with 
  const d=fixture();assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'system');
  d.goals[0].plan=[{id:'custom',title:'理解与沟通'}];assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'plan');
  d.goals[0].plan=[{id:'untitled'}];assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'system');
+});
+
+test('synthesized whole-flow titles retain system origin through goal normalization without translating authored same-name steps',()=>{
+ const d=fixture();const run={...d.runs[0],id:'execution',operation:'execute' as const,scope:'all' as const,status:'queued' as const};d.runs.push(run);
+ linkExecution(d.goals[0],run,d.task);const goal=projectGoal(d.goals[0],d.task,d.runs,new Map());
+ assert.equal(projectActivity({...d,goals:[goal]},goal).stages[0].titleSource,'system');
+ d.goals[0].plan=[{id:'custom',title:'运行工作流'}];assert.equal(projectActivity(d,d.goals[0]).stages[0].titleSource,'plan');
+ d.task.graph.nodes.push({id:'custom-node',type:'text.template',position:{x:0,y:0},data:{label:'运行工作流'}});
+ const customGoal={...d.goals[0],plan:[]},customRun={...run,id:'node-execution',scope:'node' as const,nodeId:'custom-node'};linkExecution(customGoal,customRun,d.task);
+ assert.equal(projectActivity({...d,runs:[...d.runs,customRun]},customGoal).stages[0].titleSource,'plan');
 });
 test('未知提交不会被后续回复成功覆盖；停止仍保留未知警示',()=>{
   const d=fixture();d.runs.push({...d.runs[0],id:'external',operation:'execute',status:'unknown'});

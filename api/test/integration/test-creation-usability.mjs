@@ -17,6 +17,7 @@ function apiProxy(){return {target:runtime.apiUrl,configure(proxy){proxy.on('pro
 });}};}
 try{
  runtime=await startCoreRuntime({name:'creation-usability',workerEnabled:false,configuredModels:true,modelUrl:'http://127.0.0.1:9'});
+ assert.deepEqual(await runtime.request('/api/model-connections/guidance','POST',{provider:'volcengine',mode:'direct',imageModel:'doubao-seedream-4-5-251128'}),{maxReferenceImages:14});checks.push('actual API and Agent share existing local model limits without a credential or provider request');
  site=await createServer({root:join(root,'frontend'),configFile:join(root,'frontend/vite.config.ts'),cacheDir:join(runtime.out,'vite-cache'),server:{host:'127.0.0.1',port:0,proxy:{'/api':apiProxy()}}});await site.listen();
  browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN});
  const page=await browser.newPage({locale:'zh-CN',viewport:{width:1440,height:1000}});page.setDefaultTimeout(15000);

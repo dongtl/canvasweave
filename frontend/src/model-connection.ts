@@ -19,7 +19,7 @@ export function connectionProtocols(provider:ConnectionDraft['provider'],mode:Co
  return mode==='gateway'?[...new Set([...direct,...adapters])]:[...direct];
 }
 export type ConnectionDraftErrors=Partial<Record<'models'|'chatFlavor'|'imageFlavor'|'inputLimit'|'limit'|'gateway',string>>;
-export function connectionDraftErrors(draft:ConnectionDraft):ConnectionDraftErrors {
+export function connectionDraftErrors(draft:ConnectionDraft,maxReferenceImages?:number):ConnectionDraftErrors {
  const errors:ConnectionDraftErrors={},chat=!!draft.chat.trim(),image=!!draft.image.trim();
  if(!chat&&!image)errors.models='请至少填写对话或图片生成模型 ID。';
  if(chat&&draft.chatFlavor&&!connectionProtocols(draft.provider,draft.mode,'chat').includes(draft.chatFlavor))errors.chatFlavor='请选择当前服务支持的对话接口形式。';
@@ -27,6 +27,7 @@ export function connectionDraftErrors(draft:ConnectionDraft):ConnectionDraftErro
  const validCount=(raw:string,max:number)=>raw.trim()!==''&&Number.isInteger(Number(raw))&&Number(raw)>=1&&Number(raw)<=max;
  if(chat&&draft.vision&&!validCount(draft.inputLimit,20))errors.inputLimit='请填写单次看图数量上限：1–20 之间的整数，并以该型号实际限制为准。';
  if(image&&draft.references&&!validCount(draft.limit,100))errors.limit='请填写最多参考图数量：1–100 之间的整数，并以该型号实际限制为准。';
+ if(image&&draft.references&&validCount(draft.limit,100)&&maxReferenceImages!==undefined&&Number(draft.limit)>maxReferenceImages)errors.limit='当前型号最多支持 {max} 张参考图，请减少数量。'.replace('{max}',String(maxReferenceImages));
  if(image&&draft.mode==='gateway'&&!draft.single)errors.gateway='图片请求需要网关保证不自动重试或切换后备路由，请确认后再保存。';
  return errors;
 }

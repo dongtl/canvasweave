@@ -54,7 +54,7 @@ async function fixture(t:test.TestContext){
     capabilities:id.startsWith('image')?{generate:'supported',edit:'supported',references:'supported',maxReferenceImages:3,supportedSizes:['1024x1024']}:
       {tools:'supported',vision:'supported'},capabilitySource:'administrator',available:true}));
   const catalog={schemaVersion:1,revision:'a'.repeat(64),profiles,defaults:{main:'main-a',vision:'follow_main',imageGenerate:'image-a',imageEdit:'follow_image_generate'},legacy:false,managerUrl:null};
-  const state={catalog,resolveCalls:0,checkCalls:0,registrationCalls:0,unavailable:false,leak:false,unsafeCheck:false,
+  const state={catalog,resolveCalls:0,checkCalls:0,registrationCalls:0,guidanceCalls:0,unsafeGuidance:false,unavailable:false,leak:false,unsafeCheck:false,
     unsafeRegistration:undefined as 'credential'|'capabilities'|undefined,registrationConflict:false};
   const agent=createServer(async(req,res)=>{
     res.setHeader('content-type','application/json');
@@ -64,6 +64,7 @@ async function fixture(t:test.TestContext){
     if(req.url==='/v1/node-definitions'){res.end(JSON.stringify({definitions:['image.generate','image.edit'].map(type=>({type,version:1,label:type,category:'image',description:'Create image',inputSchema:{properties:{references:{type:'array'}}},outputSchema:{},defaults:{config:{size:'2K'}},capabilities:state.catalog.legacy?{imageConstraints:{allowCustomSize:true,verified:true,supportedSizes:['1K','2K'],maxReferenceImages:10}}:{}}))}));return;}
     let raw='';for await(const chunk of req)raw+=chunk;
     const input=JSON.parse(raw||'{}');
+    if(req.url==='/v1/models/connections/guidance'){state.guidanceCalls++;res.end(JSON.stringify(state.unsafeGuidance?{maxReferenceImages:14,apiKey:'unsafe'}:{maxReferenceImages:14}));return;}
     if(req.url==='/v1/models/check'){state.checkCalls++;res.end(JSON.stringify({status:'succeeded',calls:input.live?(input.capability==='tools'?2:1):0,evidence:'protocol_response',...(state.unsafeCheck?{receipt:{apiKey:'should-never-enter-check-history'}}:{})}));return;}
     if(req.url==='/v1/models/connections'){
       state.registrationCalls++;
@@ -105,6 +106,13 @@ async function fixture(t:test.TestContext){
   const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'Test model routing'}})).json();
   return {app,task,state,models:new ModelService(`http://127.0.0.1:${address.port}`,'fixture-internal')};
 }
+
+test('model connection guidance returns only local limits without credentials, binding changes or provider calls',async t=>{
+ const {app,state}=await fixture(t),input={provider:'volcengine',mode:'direct',imageModel:'doubao-seedream-4-5-251128'};
+ const response=await app.inject({method:'POST',url:'/api/model-connections/guidance',payload:input});assert.equal(response.statusCode,200);assert.deepEqual(response.json(),{maxReferenceImages:14});assert.equal(state.checkCalls,0);assert.equal(state.registrationCalls,0);
+ assert.equal((await app.inject({method:'POST',url:'/api/model-connections/guidance',payload:{...input,apiKey:'must-not-forward'}})).statusCode,400);assert.equal(state.guidanceCalls,1);
+ state.unsafeGuidance=true;const unsafe=await app.inject({method:'POST',url:'/api/model-connections/guidance',payload:input});assert.equal(unsafe.statusCode,503);assert(!unsafe.body.includes('unsafe'));
+});
 
 const registration={requestId:'connection-request',label:'Team model',provider:'openai',mode:'direct',
   baseUrl:'https://provider.example/v1',apiKey:'synthetic-connection-at-api',chatModel:'team-chat'};

@@ -36,6 +36,14 @@ test('reference and vision limits and gateway confirmation are explained before 
  assert.deepEqual(m.connectionDraftErrors({...draft,mode:'gateway',single:true}),{});
  assert.deepEqual(m.connectionDraftErrors({...draft,image:'',mode:'gateway'}),{});
 });
+
+test('authoritative known-model limits reject over-limit references without guessing limits for another model or gateway',()=>{
+ const known={...draft,provider:'volcengine',image:'doubao-seedream-4-5-251128',references:true,limit:'15'};
+ assert.match(m.connectionDraftErrors(known,14).limit??'',/14/);
+ assert.deepEqual(m.connectionDraftErrors({...known,limit:'14'},14),{});
+ assert.deepEqual(m.connectionDraftErrors({...known,image:'enterprise-endpoint'},undefined),{});
+ assert.deepEqual(m.connectionDraftErrors({...known,mode:'gateway',single:true},undefined),{});
+});
 test('inactive fields are omitted and edit-only uses one base image without an unrelated reference count',()=>{
  assert.equal(typeof m.connectionPayload,'function');
  const text=m.connectionPayload({...draft,image:'',references:true,edit:true,limit:'20',inputLimit:'3'},'req','My connection');

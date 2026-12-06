@@ -14,6 +14,8 @@ New connections are merged with administrator configuration without overwriting 
 
 Advanced controls filter protocols for direct providers and retain every existing adapter for gateways. Enabling vision or references requires an actual per-model image limit. The form's caps of 20/100 are local configuration bounds, not provider guarantees. Editing without additional references uses one base image. Fields without a corresponding model ID are omitted. Image gateways also require explicit single-submission confirmation. Editing options and reading validation guidance do not run model tests.
 
+Before registering an image connection, a credential-free request reads the existing local model rules. Recognized models show a more specific reference limit, and an excessive count must be corrected before registration. Enterprise endpoints and gateways do not inherit guessed limits from their names. This check neither calls a provider nor changes purpose bindings.
+
 ## Choose a setup
 
 | Setup | What to configure | Intended use |

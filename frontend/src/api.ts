@@ -123,6 +123,7 @@ export type CanvasSubmit = (intent: CanvasIntent, revision: number, validate?: (
 export const api = {
     modelSettings: () => request<import('./generated/contracts').ModelSettings>('/api/model-settings'),
     createModelConnection: (input:import('./model-connection').ModelConnectionInput) => request<import('./model-connection').ModelConnectionResult>('/api/model-connections',{method:'POST',body:JSON.stringify(input)}),
+    modelConnectionGuidance: (input:Pick<import('./model-connection').ModelConnectionInput,'provider'|'mode'|'imageApiFlavor'>&{imageModel:string}) => request<{maxReferenceImages:number|null}>('/api/model-connections/guidance',{method:'POST',body:JSON.stringify(input)}),
     saveModelSettings: (expectedVersion:number,bindings:import('./generated/contracts').ModelBindings,catalogRevision:string) => request<import('./generated/contracts').ModelSettings>('/api/model-settings',{method:'PATCH',body:JSON.stringify({expectedVersion,bindings,catalogRevision})}),
     checkModel: (body:import('./generated/contracts').ModelCheckRequest) => request<import('./generated/contracts').ModelCheck>('/api/model-checks',{method:'POST',body:JSON.stringify(body)}),
     canvasPlan: (id: string, contentId: string) => request<{

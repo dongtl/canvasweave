@@ -187,6 +187,15 @@ export class ModelService{
     }catch(error){if(error instanceof ApiError)throw error;throw unavailable();}
   }
   async catalog():Promise<ModelCatalog>{return publicCatalog(await this.request('/v1/models'));}
+  async connectionGuidance(input:unknown):Promise<{maxReferenceImages:number|null}>{
+    if(!object(input)||Object.keys(input).some(k=>!['provider','mode','imageModel','imageApiFlavor'].includes(k))||
+       !['openai','openai_compatible','volcengine','gemini'].some(v=>v===input.provider)||!['direct','gateway'].some(v=>v===input.mode)||
+       !connectionText(input.imageModel,200,true)||(input.imageApiFlavor!==undefined&&!imageFlavors.some(v=>v===input.imageApiFlavor)))throw invalidConnection();
+    const value=await this.request('/v1/models/connections/guidance',input);
+    if(!object(value)||Object.keys(value).length!==1||!Object.hasOwn(value,'maxReferenceImages')||
+       !(value.maxReferenceImages===null||Number.isInteger(value.maxReferenceImages)&&Number(value.maxReferenceImages)>=1&&Number(value.maxReferenceImages)<=100))throw unavailable();
+    return {maxReferenceImages:value.maxReferenceImages as number|null};
+  }
   async registerConnection(input:unknown):Promise<{catalog:ModelCatalog;profiles:{main?:string;imageGenerate?:string}}>{
     const fields=connectionRequest(input);
     const result:unknown=await this.request('/v1/models/connections',fields);

@@ -79,7 +79,8 @@ export function normalizeGoalPlan(plan: unknown[], graph?: Workflow, runs?: Run[
     if (runs && (runIds as string[]).some(id=>!runs.some(run=>run.id===id && run.goalId===goalId)))
       throw new ApiError(400,'INVALID_PLAN','计划引用了其他目标或不存在的运行');
     const status = raw.status === 'completed' ? 'succeeded' : raw.status === 'in_progress' ? 'running' : raw.status;
-    return {id,title:raw.title,nodeIds:[...new Set(nodeIds as string[])],runIds:[...new Set(runIds as string[])],
+    // Admission supplies a graph and treats incoming text as authored; stored server tags survive projection.
+    return {id,title:raw.title,...(!graph&&raw.titleSource==='system'?{titleSource:'system' as const}:{}),nodeIds:[...new Set(nodeIds as string[])],runIds:[...new Set(runIds as string[])],
       status: ['running','succeeded','failed','unknown','interrupted','needs_adjustment'].includes(String(status)) ? status as GoalStep['status'] : 'planned',
       required:raw.required !== false};
   });
@@ -142,6 +143,7 @@ export function linkExecution(goal: Goal, run: Run, task: Task, requestedStep?: 
   if (requestedStep && !step) throw new ApiError(400,'PLAN_STEP_NOT_FOUND','计划步骤不存在，请读取当前目标');
   if (!step) {
     step = {id:`execution-${run.nodeId ?? 'workflow'}`,title:run.nodeId ? task.graph.nodes.find(node=>node.id===run.nodeId)!.data.label : '运行工作流',
+      ...(!run.nodeId?{titleSource:'system' as const}:{}),
       nodeIds,runIds:[],status:'planned',required:true};
     if (steps.some(old=>old.id===step!.id)) step.id += '-' + run.id;
     steps.push(step);

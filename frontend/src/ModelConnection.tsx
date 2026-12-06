@@ -15,9 +15,12 @@ export function ModelConnection({apply,cancel,onBusy}:{apply(result:ModelConnect
  const [vision,setVision]=useState(false),[references,setReferences]=useState(false),[edit,setEdit]=useState(false),[limit,setLimit]=useState('');
  const [inputLimit,setInputLimit]=useState(''),[single,setSingle]=useState(false),[chatFlavor,setChatFlavor]=useState(''),[imageFlavor,setImageFlavor]=useState('');
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[created,setCreated]=useState<ModelConnectionResult>();
+ const [guidance,setGuidance]=useState<{context:string;maximum:number|null}>();
  const requestId=useRef(crypto.randomUUID()),flight=useRef(false),attempted=useRef(false),submitted=useRef<ModelConnectionInput>();
  const draft:ConnectionDraft={provider,mode,label,url,key,chat,image,vision,references,edit,limit,inputLimit,single,chatFlavor,imageFlavor};
- const errors=connectionDraftErrors(draft),hasErrors=Object.keys(errors).length>0,hasChat=!!chat.trim(),hasImage=!!image.trim();
+ const guidanceContext=JSON.stringify([provider,mode,image.trim(),imageFlavor]);
+ const maximum=guidance?.context===guidanceContext?guidance.maximum??undefined:undefined;
+ const errors=connectionDraftErrors(draft,maximum),hasErrors=Object.keys(errors).length>0,hasChat=!!chat.trim(),hasImage=!!image.trim();
  const chatOptions=connectionProtocols(provider,mode,'chat'),imageOptions=connectionProtocols(provider,mode,'image');
  const changed=()=>{
   if(created||attempted.current){setCreated(undefined);submitted.current=undefined;requestId.current=crypto.randomUUID();attempted.current=false;}
@@ -35,6 +38,12 @@ export function ModelConnection({apply,cancel,onBusy}:{apply(result:ModelConnect
   try{
    let result=created;
    if(!result){
+    if(!submitted.current&&hasImage&&guidance?.context!==guidanceContext){
+     const limits=await api.modelConnectionGuidance({provider,mode,imageModel:image.trim(),...(imageFlavor?{imageApiFlavor:imageFlavor}:{})});
+     setGuidance({context:guidanceContext,maximum:limits.maxReferenceImages});
+     const validation=connectionDraftErrors(draft,limits.maxReferenceImages??undefined);
+     if(Object.keys(validation).length){setError(translateSystemText(Object.values(validation)[0]!));return;}
+    }
     attempted.current=true;
     submitted.current??=connectionPayload(draft,requestId.current,tr('我的模型连接'));
     result=await api.createModelConnection(submitted.current);
@@ -65,14 +74,14 @@ export function ModelConnection({apply,cancel,onBusy}:{apply(result:ModelConnect
    <label><input type="checkbox" checked={vision} disabled={locked||!hasChat} onChange={e=>{changed();setVision(e.target.checked);}}/>{tr('对话模型支持图片理解')}</label>
    {hasChat&&vision&&<label>{tr('单次看图数量上限')}<input aria-label={tr('单次看图数量上限')} type="number" min="1" max="20" step="1" required value={inputLimit} aria-invalid={!!errors.inputLimit} disabled={locked} onChange={e=>{changed();setInputLimit(e.target.value);}}/><small>{tr('填写该型号每次能接收的图片数；本地上限为 20 张，不代表供应商支持 20 张。')}</small></label>}
    <label><input type="checkbox" checked={references} disabled={locked||!hasImage} onChange={e=>{changed();setReferences(e.target.checked);}}/>{tr('图片模型支持参考图')}</label>
-   <label>{tr('最多参考图数量')}<input aria-label={tr('最多参考图数量')} type="number" min="1" max="100" step="1" required={hasImage&&references} value={references?limit:''} aria-invalid={!!errors.limit} disabled={locked||!hasImage||!references} onChange={e=>{changed();setLimit(e.target.value);}}/><small>{tr('开启参考图后填写该型号的实际数量上限；未开启时不会提交此设置。')}</small></label>
+   <label>{tr('最多参考图数量')}<input aria-label={tr('最多参考图数量')} type="number" min="1" max={maximum??100} step="1" required={hasImage&&references} value={references?limit:''} aria-invalid={!!errors.limit} disabled={locked||!hasImage||!references} onChange={e=>{changed();setLimit(e.target.value);}}/><small>{tr('开启参考图后填写该型号的实际数量上限；未开启时不会提交此设置。')}{maximum!==undefined&&tr(' 已知型号上限：{max} 张。',{max:maximum})}</small></label>
    <label><input type="checkbox" checked={edit} disabled={locked||!hasImage} onChange={e=>{changed();setEdit(e.target.checked);}}/>{tr('图片模型支持修改图片')}</label>
    {hasImage&&edit&&!references&&<p className="connection-field-help">{tr('仅修改图片时固定使用 1 张底图，无需另填参考图数量。')}</p>}
    {mode==='gateway'&&hasImage&&<label><input type="checkbox" checked={single} disabled={locked} onChange={e=>{changed();setSingle(e.target.checked);}}/>{tr('此网关已保证图片请求不自动重试或切换后备路由')}</label>}
   </div></details>
   {created&&<p role="status" className="connection-created">{tr('连接已保存，密钥已从表单清除；请确认模型用途选择。')}</p>}
   {error&&<p role="alert" className="model-error">{translateSystemText(error)}</p>}
-  {!created&&hasErrors&&<div className="connection-guidance" role="status">{Object.entries(errors).map(([field,message])=><p key={field}>{tr(message!)}</p>)}</div>}
+  {!created&&hasErrors&&<div className="connection-guidance" role="status">{Object.entries(errors).map(([field,message])=><p key={field}>{translateSystemText(message!)}</p>)}</div>}
   <div className="connection-actions"><button type="button" disabled={busy} onClick={cancel}>{tr('返回模型选择')}</button><small>{tr('保存不会发起付费测试。已有运行继续使用原模型快照。')}</small><button className="primary" type="submit" disabled={busy||!created&&(!key||!url.trim()||hasErrors)}>{busy&&<LoaderCircle size={15} className="spin"/>}{created?tr('应用新连接'):tr('保存并使用此连接')}</button></div>
  </form>;
 }

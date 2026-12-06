@@ -50,7 +50,7 @@ export interface CanvasAction {
 }
 export type Locale = 'en' | 'zh-CN';
 export interface ChatRequest { message: string; locale?: Locale; requestId?: string; nodeIds?: string[]; contextRefs?: AssetRef[]; canvasContext?: CanvasChatRef[]; replyTo?: string; continuedFromGoalId?:string; expectedGoalId?:string;reviewRequest?:{goalId:string;scopeHash:string;mode:DeliveryReviewMode} }
-export interface GoalStep { id: string; title: string; nodeIds: string[]; runIds: string[]; status: 'planned' | 'running' | 'succeeded' | 'failed' | 'unknown' | 'interrupted' | 'needs_adjustment'; required?: boolean; reason?: string }
+export interface GoalStep { id: string; title: string; titleSource?:'system'|'plan'; nodeIds: string[]; runIds: string[]; status: 'planned' | 'running' | 'succeeded' | 'failed' | 'unknown' | 'interrupted' | 'needs_adjustment'; required?: boolean; reason?: string }
 export interface GoalQuestion { id: string; text: string; options: string[]; nodeIds: string[]; status: 'open' | 'answered'; answer?: string; answeredBy?: string; createdAt: string; answeredAt?: string }
 export interface WorkflowNode { id: string; type: NodeType; definitionVersion?: number; position: { x: number; y: number }; data: { label: string; config?: Record<string, unknown>; inputsValues?: Record<string, InputValue>; prompt?: string; assetId?: string; sourceIds?: string[]; [key: string]: unknown } }
 export interface WorkflowEdge { sourceNodeID: string; targetNodeID: string; sourcePortID?: string; targetPortID?: string; id?: string }

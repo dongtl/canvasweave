@@ -28,6 +28,22 @@ REQUEST_FIELDS = {'requestId', 'label', 'provider', 'mode', 'baseUrl', 'apiKey',
                   'maxInputImages', 'maxReferenceImages', 'gateway'}
 GATEWAY_FIELDS = {'type', 'version', 'singleSubmission'}
 MAX_LOCAL_CONNECTIONS = 100
+
+
+def connection_guidance(value):
+    """Read local registration limits; never require credentials or call a provider."""
+    if not isinstance(value, dict) or set(value) - {'provider', 'mode', 'imageModel', 'imageApiFlavor'}:
+        raise ValueError('Invalid guidance fields')
+    provider, mode = value.get('provider'), value.get('mode')
+    if not isinstance(provider, str) or not isinstance(mode, str) or provider not in PROVIDER_FLAVORS or mode not in {'direct', 'gateway'}:
+        raise ValueError('Invalid connection type')
+    model = _text(value.get('imageModel'), 200, no_space=True)
+    formats = PROVIDER_FLAVORS[provider][1]
+    flavor = value.get('imageApiFlavor', formats[0])
+    if not isinstance(flavor, str) or flavor not in (formats if mode == 'direct' else IMAGE_FLAVORS):
+        raise ValueError('Invalid image API format')
+    limits = image_constraints(model) if mode == 'direct' and flavor == 'ark_images' else None
+    return {'maxReferenceImages': limits['maxReferenceImages'] if limits else None}
 MAX_STORE_BYTES = 1024 * 1024
 FORBIDDEN_HOST_CHAR = re.compile(r'[\x00-\x20\x7f#%/:<>?@\[\\\]\^|]')
 

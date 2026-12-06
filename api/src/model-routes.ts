@@ -19,6 +19,7 @@ export function registerModelRoutes(app:FastifyInstance,store:Store){
   app.get('/api/model-settings',()=>store.modelSettings());
   app.patch('/api/model-settings',async request=>{sameOrigin(request);return store.saveModelSettings(request.body);});
   app.post('/api/model-connections',async request=>{sameOrigin(request,true);return store.registerModelConnection(request.body);});
+  app.post('/api/model-connections/guidance',async request=>{sameOrigin(request);return store.modelConnectionGuidance(request.body);});
   app.post('/api/model-checks',async request=>{sameOrigin(request);return store.checkModel(request.body);});
   app.get<{Params:{id:string}}>('/api/model-checks/:id',async request=>{
     const check=await store.modelCheck(request.params.id);

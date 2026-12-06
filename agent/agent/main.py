@@ -17,6 +17,7 @@ from .diagnostics import configure_logging, close_logging, event, request_contex
 from .node_definitions import list_definitions
 from .agent_resources import ResourceConflict, ResourceDependencyError
 from .models import ModelConfigurationError, ModelRegistry
+from .model_connections import connection_guidance
 
 
 class ExecuteRequest(BaseModel):
@@ -149,6 +150,20 @@ async def register_model_connection(request: Request, x_internal_token: str | No
     except (ValueError, RecursionError, UnicodeError):
         raise ModelConfigurationError('Model connection details are invalid', code='MODEL_CONNECTION_INVALID') from None
     return await asyncio.to_thread(registry.register_connection, fields)
+
+
+@app.post('/v1/models/connections/guidance')
+async def model_connection_guidance(request: Request, x_internal_token: str | None = Header(default=None)):
+    resource_runtime(x_internal_token)
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 16 * 1024:
+                raise ValueError('Guidance body is oversized')
+            body.extend(chunk)
+        return connection_guidance(json.loads(body))
+    except (ValueError, RecursionError, UnicodeError, TypeError):
+        raise ModelConfigurationError('Model connection details are invalid', code='MODEL_CONNECTION_INVALID') from None
 
 
 @app.post('/v1/models/resolve')

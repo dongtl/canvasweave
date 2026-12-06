@@ -21,6 +21,41 @@ from agent import main
 from agent.model_checks import run_model_check
 from agent.models import ModelConfigurationError, ModelRegistry, fingerprint
 from agent.visual_inspection import VisualInspectionService, VisualInspectionUnavailable
+from agent import model_connections
+
+
+class ConnectionGuidanceTests(unittest.TestCase):
+    def test_guidance_uses_existing_local_model_rules_without_credentials_or_provider_requests(self):
+        body = {'provider': 'volcengine', 'mode': 'direct', 'imageModel': 'doubao-seedream-4-5-251128'}
+        guidance = getattr(model_connections, 'connection_guidance', None)
+        self.assertTrue(callable(guidance))
+        self.assertEqual(guidance(body), {'maxReferenceImages': 14})
+        self.assertEqual(guidance({**body, 'mode': 'gateway'}), {'maxReferenceImages': None})
+        self.assertEqual(guidance({**body, 'imageModel': 'enterprise-endpoint'}), {'maxReferenceImages': None})
+        with self.assertRaises(ValueError):
+            guidance({**body, 'apiKey': 'never accepted'})
+
+    def test_guidance_route_is_authenticated_bounded_and_does_not_change_registry(self):
+        with TemporaryDirectory() as directory:
+            models, settings, _ = registry(Path(directory))
+            before = models.catalog()
+
+            async def exercise():
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='http://agent') as client:
+                    url = '/v1/models/connections/guidance'
+                    self.assertEqual((await client.post(url, content=b'{bad')).status_code, 401)
+                    headers = {'x-internal-token': settings.internal_token}
+                    body = {'provider': 'volcengine', 'mode': 'direct', 'imageModel': 'doubao-seedream-4-5-251128'}
+                    response = await client.post(url, json=body, headers=headers)
+                    self.assertEqual(response.json(), {'maxReferenceImages': 14})
+                    response = await client.post(url, json={**body, 'apiKey': KEY}, headers=headers)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertNotIn(KEY, response.text)
+                    self.assertEqual((await client.post(url, content=b' ' * (16 * 1024 + 1), headers=headers)).status_code, 400)
+
+            with patch.object(main, '_runtime', SimpleNamespace(settings=settings, models=models)):
+                asyncio.run(exercise())
+            self.assertEqual(models.catalog(), before)
 
 
 KEY = 'synthetic-registration-key-269'

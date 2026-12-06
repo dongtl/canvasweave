@@ -188,7 +188,7 @@ export function projectActivity(data:ActivityData,goal?:Goal,legacyRun?:Run):Act
   const stages=(goal?.plan??[]).filter((p):p is Record<string,unknown>=>!!p&&typeof p==='object').map((p,i):ActivityStage=>{
     const runIds=Array.isArray(p.runIds)?p.runIds.filter((id):id is string=>typeof id==='string'&&runs.some(r=>r.id===id)):[];
     const nodeIds=Array.isArray(p.nodeIds)?p.nodeIds.filter((id):id is string=>typeof id==='string'):[];
-    return {id:String(p.id??i),title:String(p.title??'处理阶段'),titleSource:p.title==null?'system':'plan',status:runIds.length?String(p.status??'not_recorded'):'not_recorded',...(typeof p.reason==='string'?{reason:redactDiagnostic(p.reason)}:{}),runIds,nodeIds,attempts:stageAttempts(data,runIds,nodeIds)};
+    return {id:String(p.id??i),title:String(p.title??'处理阶段'),titleSource:p.titleSource==='system'||p.title==null?'system':'plan',status:runIds.length?String(p.status??'not_recorded'):'not_recorded',...(typeof p.reason==='string'?{reason:redactDiagnostic(p.reason)}:{}),runIds,nodeIds,attempts:stageAttempts(data,runIds,nodeIds)};
   });
   if(!stages.length)for(const run of runs)stages.push({id:run.id,title:({chat:'理解与沟通',execute:'执行画布',resume:'检查与跟进',delegate:'子任务',extract:'读取素材',generate:'制作图像',export:'导出成果'} as const)[run.operation],titleSource:'system',status:run.status,runIds:[run.id],nodeIds:run.nodeId?[run.nodeId]:[],attempts:stageAttempts(data,[run.id],run.nodeId?[run.nodeId]:[])});
   return {id:goal?'goal:'+goal.id:'legacy:'+legacyRun!.id,goalId:goal?.id,title:requirement.slice(0,60),requirement,status,legacy:!goal,createdAt:goal?.createdAt??legacyRun!.createdAt,updatedAt:runs.map(r=>r.updatedAt).concat(goal?.updatedAt??[]).sort().at(-1)??legacyRun!.updatedAt,
