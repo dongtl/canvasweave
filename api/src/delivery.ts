@@ -29,11 +29,12 @@ function storedHash(asset:Asset):string|undefined {
   return typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?value:undefined;
 }
 
-function identity(asset:Asset):ImageIdentity|undefined {
+export function deliveryImageIdentity(asset:Asset):ImageIdentity|undefined {
   const sourceHash = storedHash(asset);
   return asset.mimeType.startsWith('image/')&&sourceHash?
     {assetId:asset.id,version:asset.version??asset.createdAt,sourceHash}:undefined;
 }
+const identity=deliveryImageIdentity;
 
 function matchesMedia(output:DeliveryOutput, item:AcceptanceItem):boolean {
   if(item.mediaType==='text' && typeof output.value==='string') return true;

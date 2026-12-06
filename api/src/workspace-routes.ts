@@ -3,6 +3,7 @@ import type {FastifyInstance} from 'fastify';
 import type {Store} from './store.js';
 import {ApiError,fail,nonempty,object} from './domain.js';
 import type {RecordDeliveryObservation, RecordDeliveryReview, Run, StartDeliverySession} from './contracts.js';
+import {contextQuery,changesQuery} from './canvas-context.js';
 export async function notifyCancelledAttempt(store:Store,owner:Run,emit:(id:string,type:string,data:unknown)=>void,cancel:(id:string)=>Promise<boolean>){
  const children=owner.operation==='delegate'?(await store.listRuns(owner.taskId)).filter(run=>
   run.parentRunId===owner.id&&run.operation==='execute'&&run.cancelRequestedAt):[];
@@ -22,8 +23,10 @@ export function registerWorkspaceRoutes(app:FastifyInstance,store:Store,internal
  for(const prefix of ['/api','/internal']){const options=prefix==='/internal'?{preHandler:internal}:{};
   const writer=(headers:Record<string,unknown>)=>prefix==='/internal'?String(headers['x-agent-run-id']??headers['x-request-id']??''):undefined;
   app.get<{Params:{id:string}}>(`${prefix}/tasks/:id/workspace`,options,req=>store.workspace(req.params.id));
+  app.get<{Params:{id:string};Querystring:Record<string,unknown>}>(`${prefix}/tasks/:id/canvas-context`,options,req=>store.canvasContext(req.params.id,contextQuery(req.query)));
+  app.get<{Params:{id:string};Querystring:Record<string,unknown>}>(`${prefix}/tasks/:id/canvas-changes`,options,req=>store.canvasChanges(req.params.id,changesQuery(req.query)));
   app.get<{Params:{id:string};Querystring:{afterSequence?:string}}>(`${prefix}/tasks/:id/observations`,options,async req=>{const n=Number(req.query.afterSequence??0);if(!Number.isSafeInteger(n)||n<0)fail('INVALID_QUERY','Invalid sequence');const w=await store.workspace(req.params.id);return{events:w.events.filter(e=>e.sequence>n),sequence:w.events.at(-1)?.sequence??0,semanticRevision:w.semanticRevision,layoutRevision:w.layoutRevision};});
-  app.post<{Params:{id:string}}>(`${prefix}/tasks/:id/commands`,options,async req=>{const input=body(req);if(['__proto__','constructor','prototype'].includes(input.commandId)||!nonempty(input.commandId,128)||!Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<0||!Array.isArray(input.operations))fail('INVALID_COMMAND','commandId, expectedRevision and operations required');const result:any=await store.command(req.params.id,input);emit(req.params.id,'task.updated',result.task);emit(req.params.id,'workspace.updated',await store.workspace(req.params.id));return result;});
+  app.post<{Params:{id:string}}>(`${prefix}/tasks/:id/commands`,options,async req=>{const input=body(req);if(['__proto__','constructor','prototype'].includes(input.commandId)||!nonempty(input.commandId,128)||!Number.isSafeInteger(input.expectedRevision)||input.expectedRevision<0||!Array.isArray(input.operations))fail('INVALID_COMMAND','commandId, expectedRevision and operations required');const result:any=await store.command(req.params.id,input,{kind:prefix==='/internal'?'assistant':'human'});emit(req.params.id,'task.updated',result.task);emit(req.params.id,'workspace.updated',await store.workspace(req.params.id));return result;});
   app.post<{Params:{id:string}}>(`${prefix}/tasks/:id/workspace/entries`,options,async req=>{const input=body(req);if(!['fact','note','review','memory'].includes(input.kind)||!nonempty(input.title,500)||typeof input.content!=='string'||(input.id!==undefined&&!nonempty(input.id,128))||(input.refs!==undefined&&(!Array.isArray(input.refs)||!input.refs.every(object)))||(input.status!==undefined&&!nonempty(input.status,100)))fail('INVALID_ENTRY','Invalid workspace entry');const entry=await store.saveEntry(req.params.id,input,writer(req.headers));emit(req.params.id,'workspace.updated',await store.workspace(req.params.id));return entry;});
   app.post<{Params:{id:string;agentTaskId:string}}>(`${prefix}/tasks/:id/agent-tasks/:agentTaskId/control`,options,async req=>{
    const input=body(req);

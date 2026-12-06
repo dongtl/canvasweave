@@ -97,6 +97,10 @@ Open [http://127.0.0.1:5173](http://127.0.0.1:5173). API and Agent default to po
 
 ## Architecture and data
 
+The canvas shows one complete workflow: source extraction, prompts, processing steps and results share the same project state with chat. Manual editing remains available. Material-source links explain inputs; execution links determine scheduling. A source link alone never starts a run.
+
+When chat continues, it reads current saved settings, image selections and relevant canvas changes. Current selections, historical executions and review outcomes remain separate facts. Long content and history are available on demand; conversation history, checkpoints and compaction continue to use the native harness.
+
 ![Local services, local persistence and optional external model requests](docs/images/architecture.en.svg)
 
 | Component | Responsibility |
@@ -122,5 +126,7 @@ No external database or object storage is required. Source-run application data 
 Run `npm test` and `npm run build` in both `api/` and `frontend/`. In the Agent virtual environment, run `python -m unittest discover -s tests`.
 
 `npm run test:business` in `api/` uses temporary storage and a loopback model substitute. See the [integration guide](api/test/integration/README.md). The publication includes controlled local validation scripts only. Checking real model quality and availability is separate and may incur charges.
+
+The [canvas/harness integration check](tests/integration/README.md) connects a real local API to native checkpoints and an offline model, using temporary databases to verify continuation after manual edits and checkpoint reopening. It makes no external model calls.
 
 Read [CONTRIBUTING.en.md](CONTRIBUTING.en.md), [SECURITY.en.md](SECURITY.en.md) and [third-party notices](THIRD_PARTY_NOTICES.md) before contributing or redistributing. Commercial use, including internal business operations, hosted services, integrations and commercial content production, requires prior written permission; see [COMMERCIAL_LICENSE.en.md](COMMERCIAL_LICENSE.en.md). Third-party components retain their own licences. An [English licence translation](LICENSE.en.md) is provided; the Chinese text of [LICENSE](LICENSE) governs.

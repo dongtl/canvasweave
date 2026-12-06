@@ -7,6 +7,7 @@ READ_TOOLS = ['list_workspace_files', 'read_workspace_document', 'search_workspa
               'get_workflow_operations', 'validate_workflow', 'canvas_focus']
 READ_TOOLS += ['list_skill_resources', 'read_skill_resource', 'read_task_conversation']
 READ_TOOLS += ['list_prompt_resources', 'read_prompt_resource']
+READ_TOOLS += ['read_canvas_context', 'read_canvas_changes']
 
 
 def default_roles():

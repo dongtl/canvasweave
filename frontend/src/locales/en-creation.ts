@@ -58,6 +58,7 @@ export const enCreation:Record<string,string>={
   "在作品后添加一步": "Add a step after this artwork",
   "填写账号可用的模型 ID": "Enter a model ID available to your account",
   "完整节点与参数可在高级编排中使用。": "All nodes and parameters remain available in Advanced workflow.",
+  "所有步骤、连线和参数都在同一张工作流画布中。": "All steps, connections, and parameters share one workflow canvas.",
   "对话与规划模型 ID": "Conversation and planning model ID",
   "对话接口形式": "Conversation API format",
   "对话模型支持图片理解": "Conversation model supports image understanding",

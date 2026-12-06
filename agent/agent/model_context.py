@@ -5,9 +5,18 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from deepagents.middleware.summarization import SummarizationMiddleware
+from deepagents.middleware.summarization import SummarizationMiddleware, ContextOverflowError, _is_context_overflow
+from langchain_core.messages import SystemMessage
 
 from .diagnostics import event
+from .canvas_context import canvas_data_block, canvas_value, canvas_projection_candidates
+
+
+class CanvasContextBudgetError(RuntimeError):
+    """The current authoritative controls cannot fit without losing facts."""
+
+
+_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -58,9 +67,11 @@ class ModelContextMiddleware(SummarizationMiddleware):
     @property
     def name(self): return 'SummarizationMiddleware'
 
-    def __init__(self, model, backend, capabilities: ModelContext | None = None, emit=None):
+    def __init__(self, model, backend, capabilities: ModelContext | None = None, emit=None, *, current_data=None, refresh_data=None):
         self.capabilities = capabilities or ModelContext()
         self.emit = emit
+        self.current_data = current_data
+        self.refresh_data = refresh_data
         profile = getattr(model, 'profile', None) or {}
         # An SDK-recognized native model can supply its own total window.
         if self.capabilities.context_window_tokens is None and type(profile.get('max_input_tokens')) is int:
@@ -68,6 +79,140 @@ class ModelContextMiddleware(SummarizationMiddleware):
         super().__init__(model=model, backend=backend, trigger=None,
                          keep=('fraction', 0.5) if profile.get('max_input_tokens') else ('messages', 20),
                          trim_tokens_to_summarize=None, truncate_args_settings=None)
+
+    def _append_current_data(self, request, value):
+        block = canvas_data_block(value)
+        if not block:
+            return request
+        system = request.system_message
+        if system is None:
+            system = SystemMessage(content=block)
+        else:
+            content = system.content
+            content = (content + block if isinstance(content, str) else
+                       [*content, {'type': 'text', 'text': block}])
+            system = system.model_copy(update={'content': content})
+        return request.override(system_message=system)
+
+    def _with_current_data(self, request, value=_UNSET, *, fit_messages=None):
+        if value is _UNSET:
+            value = self.current_data() if self.current_data else None
+        value = canvas_value(value)
+        if not value:
+            return request
+        budget = self._input_budget(request)
+        if budget is None:
+            return self._append_current_data(request, value)
+        # Reserve the current human input intact. Native compaction continues to
+        # own older messages and tool-tail recovery; this adapter never deletes
+        # or inserts messages to make its projection fit.
+        recent_user = next((message for message in reversed(request.messages) if message.type == 'human'), None)
+        required_messages = [recent_user] if recent_user is not None else []
+        minimum, smallest, smallest_count = None, None, None
+        for candidate in canvas_projection_candidates(value):
+            prepared = self._append_current_data(request, candidate)
+            required_count = self._count_tokens(required_messages, prepared.system_message, prepared.tools)
+            minimum = min(minimum, required_count) if minimum is not None else required_count
+            count = (required_count if fit_messages is None else
+                self._count_tokens(fit_messages, prepared.system_message, prepared.tools))
+            if required_count <= budget and (smallest_count is None or count < smallest_count):
+                smallest, smallest_count = prepared, count
+            if count <= budget:
+                return prepared
+        if smallest is not None:
+            # The current facts fit, while older native messages still need
+            # compaction. Keep its own overflow/cutoff path in charge of them.
+            return smallest
+        raise CanvasContextBudgetError(
+            f'CANVAS_CONTEXT_BUDGET_EXCEEDED: 当前输入预算 {budget} tokens；系统、工具、当前用户输入与不可省略的画布控制/引用至少需要 {minimum} tokens。'
+            '请缩小任务范围或使用更大窗口；完整资料与关键事实已保留，本次模型请求未继续发送。')
+
+    def _refresh_request(self, original, request):
+        if not self.refresh_data:
+            return request
+        value = self.refresh_data()
+        # A retry still has native effective/compacted messages. Replace only
+        # our data region using the stable original system; do not reapply a
+        # persisted summarization event to a shortened message list.
+        refreshed = self._with_current_data(request.override(system_message=original.system_message), value,
+            fit_messages=request.messages)
+        if self._over_budget(refreshed):
+            # Let the same native wrapper compact/archive the original history
+            # and retain its own cutoff/replacement command. Its next handler
+            # attempt revalidates the new state and counts it again.
+            raise ContextOverflowError('Current canvas changed before dispatch; native history compaction is required for the refreshed request')
+        return refreshed
+
+    def _overflow_canvas_request(self, original, request):
+        """Try a strictly smaller structured view after real provider rejection.
+
+        This compares native token estimates without inventing an unknown model
+        window. The original provider exception remains available to the SDK's
+        own archive/cutoff recovery if this single canvas-only retry also fails.
+        """
+        value = self.current_data() if self.current_data else None
+        stable = request.override(system_message=original.system_message)
+        smallest = None
+        smallest_count = self._count_tokens(request.messages, request.system_message, request.tools)
+        for index, candidate in enumerate(canvas_projection_candidates(value)):
+            if index == 0:
+                continue
+            candidate['coverage']['providerOverflowNarrowed'] = True
+            prepared = self._append_current_data(stable, candidate)
+            count = self._count_tokens(prepared.messages, prepared.system_message, prepared.tools)
+            if count < smallest_count:
+                smallest, smallest_count = prepared, count
+        return smallest
+
+    def wrap_model_call(self, request, handler):
+        # Native counting, cutoff mapping, archive and overflow retries all see
+        # this system input. No temporary message is inserted into SDK state.
+        narrowed = False
+        def refreshed_handler(prepared):
+            nonlocal narrowed
+            refreshed = self._refresh_request(request, prepared)
+            if narrowed:
+                refreshed = self._overflow_canvas_request(request, refreshed) or refreshed
+            try:
+                return handler(refreshed)
+            except Exception as original_error:
+                if narrowed or self._input_budget(refreshed) is not None or not _is_context_overflow(original_error):
+                    raise
+                retry = self._overflow_canvas_request(request, self._refresh_request(request, prepared))
+                if retry is None:
+                    raise
+                narrowed = True
+                try:
+                    return handler(retry)
+                except Exception as retry_error:
+                    if not _is_context_overflow(retry_error):
+                        raise
+                    raise original_error from retry_error
+        return super().wrap_model_call(self._with_current_data(request), refreshed_handler)
+
+    async def awrap_model_call(self, request, handler):
+        narrowed = False
+        async def refreshed_handler(prepared):
+            nonlocal narrowed
+            refreshed = self._refresh_request(request, prepared)
+            if narrowed:
+                refreshed = self._overflow_canvas_request(request, refreshed) or refreshed
+            try:
+                return await handler(refreshed)
+            except Exception as original_error:
+                if narrowed or self._input_budget(refreshed) is not None or not _is_context_overflow(original_error):
+                    raise
+                retry = self._overflow_canvas_request(request, self._refresh_request(request, prepared))
+                if retry is None:
+                    raise
+                narrowed = True
+                try:
+                    return await handler(retry)
+                except Exception as retry_error:
+                    if not _is_context_overflow(retry_error):
+                        raise
+                    raise original_error from retry_error
+        return await super().awrap_model_call(self._with_current_data(request), refreshed_handler)
 
     def _input_budget(self, request):
         output = max([0, *[value for key in ('max_tokens', 'max_completion_tokens', 'max_output_tokens')
@@ -82,6 +227,8 @@ class ModelContextMiddleware(SummarizationMiddleware):
         return path
 
     def _create_summary(self, messages):
+        if self.refresh_data:
+            self.refresh_data()
         event('context.compaction_started', 'Compacting history with full source retained',
               operation='model_window_or_provider_overflow', messageCount=len(messages))
         if self.emit:
@@ -89,3 +236,8 @@ class ModelContextMiddleware(SummarizationMiddleware):
         result = super()._create_summary(messages)
         event('context.compaction_completed', 'History summary completed; original is readable', messageCount=len(messages))
         return result
+
+    async def _acreate_summary(self, messages):
+        if self.refresh_data:
+            self.refresh_data()
+        return await super()._acreate_summary(messages)

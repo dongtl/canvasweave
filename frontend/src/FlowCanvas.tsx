@@ -45,7 +45,7 @@ import {
   Maximize2,
 } from "lucide-react";
 import "@flowgram.ai/free-layout-editor/index.css";
-import { toFlow, fromFlow } from "./graph";
+import { toFlow, fromFlow, isSourceLine, type CanvasRelationship } from "./graph";
 import { displayedImageTarget,originLabels } from "./canvas-actions";
 import { fileUrl } from "./api";
 import { outputEffects, syncVariableLabel } from "./vendor/flowgram-effects";
@@ -77,7 +77,7 @@ interface Props {
   taskId: string;
   visible: boolean;
   graph: Workflow;
-  presentation?: 'creative'|'advanced';
+  relationships?: CanvasRelationship[];
   onShowRun?(id:string):void;
   geometryRef: MutableRefObject<(() => CanvasGeometry) | null>;
   fitRevision: number;
@@ -118,7 +118,6 @@ function NodeForm() {
       item.version === (value?.definitionVersion ?? 1)
   );
   if (!value) return null;
-  if(business.presentation==='creative')return null;
   const variables = upstreamOutputs(
     business.graph,
     node.id,
@@ -372,7 +371,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
             {execution.historical ? lastRun?.status === "failed" ? tr(" · 上次失败可查看") : tr(" · 上次执行记录可查看") : lastRun?.error ? ` · ${friendlyRunError(lastRun.error, lastRun.status)}` : tr(" · 查看输入 / 输出")}
           </button>
         )}
-        {business.presentation!=='creative'&&definition?.ports?.length ? (
+        {definition?.ports?.length ? (
           <div className="branch-ports">
             {definition.ports.map((port) => (
               <div key={port.id}>
@@ -394,12 +393,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
           {business.graph.schemaVersion===2&&<button className="node-add-after" disabled={business.deleting} onClick={stop(()=>business.onAddAfter(value))} aria-label={tr("在{name}后添加一步",{name:value.data.label})}><Plus size={13}/>{tr("在后面添加一步")}</button>}
           <button onClick={stop(() => business.onCite(value,focusedAsset && isImage ? target : undefined))}>
              {tr("引用到对话")} </button>
-          {business.presentation==='creative'?<details className="node-more" onClick={e=>e.stopPropagation()}><summary>{tr('更多')}</summary><div>
-            <button onClick={stop(()=>business.onEdit(value))}>{tr('高级参数')}</button>
-            {lastRun&&<button onClick={stop(()=>business.onShowRun?.(lastRun.runId))}>{tr('查看处理记录')}</button>}
-            <button disabled={business.deleting||!execution.canRun} onClick={stop(()=>business.onRun(value))}>{tr('运行此步')}</button>
-            <button disabled={business.deleting} onClick={stop(()=>business.onDelete([value.id]))}>{tr('删除此步')}</button>
-          </div></details>:<><button onClick={stop(() => business.onEdit(value))}>
+          <button onClick={stop(() => business.onEdit(value))}>
             <Settings2 size={13} />
              {tr("设置")} </button>
           <button disabled={business.deleting || !execution.canRun} onClick={stop(() => business.onRun(value))} aria-label={lastRun?.status === "failed" ? tr("重新运行节点：{name}",{name:value.data.label}) : tr("运行节点：{name}",{name:value.data.label})} title={!execution.canRun ? execution.pending ? tr("该节点已有排队或运行中的任务") : tr("已有结果尚未确认，请先核实") : tr("仅运行此节点，复用有效上游结果")}>
@@ -407,7 +401,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
             {lastRun?.status === "failed" ? tr("重跑此节点") : tr("运行")}
           </button>
           <button disabled={business.deleting} onClick={stop(() => business.onDelete([value.id]))} aria-label={tr("删除节点：{name}",{name:value.data.label})} title={tr("删除节点")}>
-            <Trash2 size={13} />{tr("删除")} </button></>}
+            <Trash2 size={13} />{tr("删除")} </button>
         </footer>
       </article>
     </WorkflowNodeRenderer>
@@ -423,6 +417,7 @@ export function FlowCanvas(props: Props) {
   const loading = useRef(false);
   const initiallyFit = useRef(false);
   const lastGraph = useRef(JSON.stringify(props.graph));
+  const lastRelationships = useRef(JSON.stringify(props.relationships ?? []));
   const lastFocus = useRef<number | null>(null);
   const fittedRevision = useRef(props.fitRevision);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -449,6 +444,17 @@ export function FlowCanvas(props: Props) {
   }
   const selectedNodeIds = (ctx: FreeLayoutPluginContext) => ctx.selection.selection
     .filter(entity => latest.current.graph.nodes.some(node => node.id === entity.id)).map(entity => entity.id);
+  function syncSourceLines(ctx: FreeLayoutPluginContext) {
+    const lines = toFlow(latest.current.graph, latest.current.relationships).edges.filter(isSourceLine);
+    const ids = new Set(lines.map(line => line.id));
+    for (const line of ctx.document.linesManager.getAllLines()) if (isSourceLine(line) && !ids.has(line.id)) line.dispose();
+    for (const line of lines) {
+      if (!ctx.document.getNode(line.sourceNodeID) || !ctx.document.getNode(line.targetNodeID)) continue;
+      // FlowGram ignores edge JSON ids. Explicit keys keep source and execution
+      // lines distinct even when they connect the same two default ports.
+      ctx.document.linesManager.createLine({key:line.id, from:line.sourceNodeID, to:line.targetNodeID, data:line.data});
+    }
+  }
   const registryKey = JSON.stringify([
     ...new Set([
       ...props.definitions.map((d) => d.type),
@@ -508,11 +514,23 @@ export function FlowCanvas(props: Props) {
       scroll: { enableScrollLimit: false },
       materials: { renderDefaultNode: NodeCard },
       plugins: () => [createFreeLinesPlugin({
-        customLineProps: (_line, props) => ({ ...props, color: "#365cf5" }),
+        customLineProps: (line, props) => ({ ...props, color: isSourceLine(line) ? '#7c8b9f' : '#365cf5' }),
       })],
-      canAddLine: (_ctx, from, to) =>
-        from.node !== to.node &&
-        !from.node.lines.allInputNodes.includes(to.node),
+      setLineClassName: (_ctx, line) => isSourceLine(line) ? 'canvas-source-line' : undefined,
+      canDeleteLine: (_ctx, line) => !isSourceLine(line),
+      canResetLine: (_ctx, line) => !isSourceLine(line),
+      canAddLine: (_ctx, from, to) => {
+        // Material sources do not participate in scheduling/cycle checks.
+        const pending = [to.node.id], visited = new Set<string>();
+        while (pending.length) {
+          const id = pending.pop()!;
+          if (id === from.node.id) return false;
+          if (visited.has(id)) continue;
+          visited.add(id);
+          for (const edge of latest.current.graph.edges) if (edge.sourceNodeID === id) pending.push(edge.targetNodeID);
+        }
+        return true;
+      },
       onInit: (ctx) => {
         initiallyFit.current = false;
         lastFocus.current = null;
@@ -538,6 +556,7 @@ export function FlowCanvas(props: Props) {
       // All node deletion goes through API revision checks and dependency cleanup.
       canDeleteNode: () => false,
       onAllLayersRendered: (ctx) => {
+        syncSourceLines(ctx);
         reveal(ctx);
       },
       onContentChange: (ctx) => {
@@ -560,20 +579,23 @@ export function FlowCanvas(props: Props) {
   useEffect(() => {
     const ctx = context.current;
     const json = JSON.stringify(props.graph);
-    if (!ctx || ctx.document.disposed || json === lastGraph.current) return;
+    const relationships = JSON.stringify(props.relationships ?? []);
+    if (!ctx || ctx.document.disposed || json === lastGraph.current && relationships === lastRelationships.current) return;
     loading.current = true;
     try {
       // document.fromJSON only merges; operation.fromJSON also removes nodes
       // and edges absent from the latest API graph.
       ctx.operation.fromJSON(toFlow(props.graph));
+      syncSourceLines(ctx);
       lastGraph.current = json;
+      lastRelationships.current = relationships;
       setSelectedIds(selectedNodeIds(ctx));
     } finally {
       queueMicrotask(() => {
         loading.current = false;
       });
     }
-  }, [props.graph]);
+  }, [props.graph, props.relationships]);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -615,7 +637,7 @@ export function FlowCanvas(props: Props) {
 
   return (
     <Business.Provider value={props}>
-      <div ref={editor} className={`canvas-editor ${props.presentation==='creative'?'creative-canvas':''}`} data-testid="flowgram-canvas" data-arranging={props.arranging} onClick={e=>{const target=e.target as Element;if(!target.closest(".business-node,.flow-node,button,input,textarea,select,[data-node-id]"))props.clearImages();}}>
+      <div ref={editor} className="canvas-editor" data-testid="flowgram-canvas" data-arranging={props.arranging} onClick={e=>{const target=e.target as Element;if(!target.closest(".business-node,.flow-node,button,input,textarea,select,[data-node-id]"))props.clearImages();}}>
         <FreeLayoutEditorProvider key={registryKey} {...options}>
           <EditorRenderer className="flowgram-renderer" />
           <CanvasTools onDelete={() => props.onDelete(selectedIds)} selectedCount={selectedIds.length} deleting={props.deleting || props.arranging} />

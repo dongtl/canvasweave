@@ -17,6 +17,7 @@ from .tool_schemas import BindInputArgs, FlowValue, PatchOperation
 from .v2 import build_patch, validate_executable_graph
 from .workflow_advisories import image_workflow_advisories
 from .canvas_content_tools import build_canvas_content_tools
+from .canvas_read_tools import build_canvas_read_tools
 from .execution_preflight import inspect_execution_inputs
 
 
@@ -433,4 +434,4 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
 
     return [list_node_definitions, get_latest_task, read_task_conversation, get_node, get_workflow_operations,
             validate_workflow, patch_workflow, bind_input, connect_ports, canvas_focus,
-            run_nodes, query_available_skills] + build_canvas_content_tools(api, task_id, parent_run_id, ensure_running)
+            run_nodes, query_available_skills] + build_canvas_content_tools(api, task_id, parent_run_id, ensure_running) + build_canvas_read_tools(api, task_id, ensure_running)

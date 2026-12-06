@@ -71,6 +71,10 @@ CanvasWeave 将对话、图片、处理步骤和历史版本放在同一个项�
 
 完整说明见[画布操作入门](docs/usage.md)。
 
+画布展示同一套完整工作流：素材解析、提示词、处理步骤和作品保留在一起，手动编排与对话使用相同项目状态。素材来源线用于解释输入，执行连线控制处理顺序；来源关系不会自动触发运行。
+
+手动保存参数、修改输入或选用图片后，助手接续时会读取当前配置与相关变更。当前选用、历史执行和审阅状态分别记录；长内容及历史可按需读取。对话历史和上下文压缩继续使用原生 harness。
+
 ## 快速启动
 
 ### Docker Compose
@@ -190,6 +194,8 @@ python -m unittest discover -s tests
 ```
 
 API 的 `npm run test:business` 使用独立数据库、临时文件和本机模型替身验证流程，不需要真实模型密钥。相关说明见 [api/test/integration/README.md](api/test/integration/README.md)。发布包仅包含受控的本地验证脚本。真实模型效果与账号可用性需另行验证，可能产生费用。
+
+[画布与 harness 联调](tests/integration/README.md) 使用真实本机 API、临时数据库、原生检查点和离线模型，验证手动画布修改后的多步对话及重启续接，不调用外部模型。
 
 欢迎提交可复现的问题、交互改进和代码贡献。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全与敏感信息处理见 [SECURITY.md](SECURITY.md)。
 

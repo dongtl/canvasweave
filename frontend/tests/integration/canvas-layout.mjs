@@ -59,6 +59,9 @@ try {
   browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_BIN});
   const page = await browser.newPage({locale:'zh-CN',viewport: {width: 1536, height: 1024}});
   page.setDefaultTimeout(7_000);
+  await page.addInitScript(() => {
+    if (localStorage.getItem('workbench:rail-collapsed') === null) localStorage.setItem('workbench:rail-collapsed', 'false');
+  });
   page.on("pageerror", error => runtimeErrors.push(error.message));
   await page.route("**/api/**", async route => {
     const request = route.request();
@@ -144,8 +147,9 @@ try {
   const missing = [];
   for (const name of controls) if (!(await button(name).count())) missing.push(name);
   assert.deepEqual(missing, [], "normal workbench must show organize, rail and activity controls");
-  assert.equal(await card("hidden").count(), 0);
-  assert.ok((await page.getByTestId("flowgram-canvas").boundingBox()).y <= 150);
+  assert.equal(await card("hidden").count(), 1);
+  const canvasBounds=await page.getByTestId("flowgram-canvas").boundingBox();
+  assert.ok(canvasBounds.height>=650,JSON.stringify(canvasBounds));
   assert.equal(await page.getByText("需要保留哪张图？", {exact: true}).isVisible(), false);
   await button("展开任务摘要").click();
   await page.getByText("需要保留哪张图？", {exact: true}).waitFor();

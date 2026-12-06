@@ -82,7 +82,7 @@ export async function hasUnresolvedCanvasEdit(db:Db,saved:ExecuteRequest,claimin
 type CanvasResult={task?:Task;images?:CanvasState['images'];run?:Run;nodeId?:string};
 interface CanvasPersistence {
   verifyImage:(asset:Asset)=>Promise<void>;
-  task:(next:Task,reason:string)=>Promise<void>;
+  task:(next:Task,reason:string,before:CanvasState)=>Promise<void>;
   run:(run:Run,input:ExecuteRequest)=>Promise<void>;
 }
 export async function canvasAuthority(db:Db,task:Task,parentId:unknown,writing:boolean) {
@@ -157,7 +157,7 @@ export async function executeCanvasCommand(db:Db,task:Task,kind:CanvasCommand,re
   }
   const state=await readCanvas(db,task);
   const save=async(next:Task)=>{
-    validateMaterialRefs(next.graph,state.assets);await persist.task(next,'canvas.'+kind);return next;
+    validateMaterialRefs(next.graph,state.assets);await persist.task(next,'canvas.'+kind,state);return next;
   };
   const submit=async(next:Task,targets:string[],action:CanvasAction)=>{
     const run=newRun(next,targets,action,parent);
@@ -217,8 +217,11 @@ export async function executeCanvasCommand(db:Db,task:Task,kind:CanvasCommand,re
     result={task:next,...(input.run?{run:await submit(next,[String(node.id)],{kind:'operation',sourceSelections:selections(state)})}:{})};
   }
   const workspace=await readWorkspace(db,task.id);
+  if(result.run)for(const recorded of workspace.events)if(recorded.commandId===input.requestId&&recorded.type==='canvas.changed'){
+    recorded.runId=result.run.id;recorded.data={...(recorded.data as object),runSubmitted:true,runId:result.run.id};
+  }
   workspace.commands[input.requestId]={fingerprint,result};
-  event(workspace,task.id,'canvas.'+kind,{contentId:resource||input.contentId,targetNodeIds:result.run?.targetNodeIds},{commandId:input.requestId,...(result.run?{runId:result.run.id}:{})});
+  event(workspace,task.id,'canvas.'+kind,{contentId:resource||input.contentId,targetNodeIds:result.run?.targetNodeIds,runSubmitted:!!result.run,...(result.run?{runId:result.run.id}:{})},{commandId:input.requestId,...(result.run?{runId:result.run.id}:{})});
   await writeWorkspace(db,task.id,workspace);
   return {result,created:true};
 }

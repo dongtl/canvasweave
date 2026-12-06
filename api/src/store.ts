@@ -9,7 +9,7 @@ import {imageAsset,withSelection} from './canvas-images.js';
 import {pinnedAncestors,updatePlan} from './canvas-updates.js';
 import {loadNodeRecords,readCanvas} from './node-records.js';
 import {workflowArrayIndex} from './contracts.js';
-import type { Asset, ChatRequest, Goal, GoalQuestion, ConversationEvent, Locale, NodeRun, Run, Task, WorkflowResource, ExecuteRequest, StartDeliverySession, RecordDeliveryObservation, RecordDeliveryReview } from './contracts.js';
+import type { Asset, AssetRef, ChatRequest, Goal, GoalQuestion, ConversationEvent, Locale, NodeRun, Run, Task, WorkflowResource, ExecuteRequest, StartDeliverySession, RecordDeliveryObservation, RecordDeliveryReview } from './contracts.js';
 import type {ExecutionFailure} from './contracts.js';
 import {executionNodeIds,resolveChatRefs, resolveCanvasChatRefs,normalizeGoalPlan,projectGoal,linkExecution,assertGoalComplete,successfulFinalReply} from './conversation-state.js';
 import { ApiError, applyOperations, object, uuid, now, validateAssetValues, validateMaterialRefs, type ConversationEventInput } from './domain.js';
@@ -28,6 +28,7 @@ import {executionEvidenceScope} from './activity.js';
 import {normalizeLocale} from './locale.js';
 import {ModelService,requiredModelPurposes,localModelSnapshot} from './models.js';
 import type {ModelCheck,ModelCheckRequest} from './contracts.js';
+import {canvasRelationships,canvasContext,canvasChanges,recordCanvasChanges,type CanvasActor,type CanvasContextQuery,type CanvasChangesQuery} from './canvas-context.js';
 
 export interface TaskRevision { taskId: string; revision: number; reason: string; recordedAt: string; task: Task }
 export interface RunEvent { runId: string; taskId: string; sequence: number; status: Run['status']; recordedAt: string; reason: string; error?: string; run: Run }
@@ -98,8 +99,18 @@ export class Store {
       const runs=await this.runsFor(db,taskId);
       const state=await readCanvas(db,task,runs);
       return {task,assets:state.assets.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)),
-        runs,nodeRuns:state.records,canvasImages:state.images};
+        runs,nodeRuns:state.records,canvasImages:state.images,canvasRelationships:canvasRelationships(task,state.assets)};
     });
+  }
+  async canvasContext(taskId:string,query:CanvasContextQuery){
+    return this.db.transaction(async db=>{
+      const task=await this.readTask(db,taskId),runs=await this.runsFor(db,taskId);
+      const state=await readCanvas(db,task,runs),workspace=await readWorkspace(db,taskId);
+      return canvasContext(task,state,workspace,query);
+    });
+  }
+  async canvasChanges(taskId:string,query:CanvasChangesQuery){
+    return this.db.transaction(async db=>{await this.readTask(db,taskId);return canvasChanges(await readWorkspace(db,taskId),query,query.nodeId?new Set([query.nodeId]):undefined);});
   }
   async canvasImages(taskId:string,auth?:{parentRunId?:string}) {
     return this.db.transaction(async db=>{
@@ -128,7 +139,7 @@ export class Store {
           if(!validHeader||location?.sha256&&createHash('sha256').update(data).digest('hex')!==location.sha256)
             throw new ApiError(409,'CANVAS_FILE_UNAVAILABLE','所选图片格式或文件内容与登记信息不符');
         },
-        task:(next,reason)=>this.persistTask(db,task.id,task.revision,next,reason),
+        task:(next,reason,before)=>this.persistTask(db,task.id,task.revision,next,reason,undefined,{kind:internal?'assistant':'human',...(internal&&typeof input.parentRunId==='string'?{runId:input.parentRunId}:{})},input.requestId,Object.fromEntries(before.images.map(view=>[view.id,{assetId:view.current.assetId,...(view.current.assetVersion!==undefined?{version:view.current.assetVersion}:{})}]))),
         run:(run,snapshot)=>{
           // Presentation headers do not enter the command fingerprint: an exact
           // resend keeps the original run even after the UI language changes.
@@ -309,7 +320,7 @@ export class Store {
     if(nodeIds.length && !workspace.events.some(item=>item.goalId===run.goalId&&item.type==='goal.image_work_declared'))
       event(workspace,task.id,'goal.image_work_declared',{nodeIds},{goalId:run.goalId,runId:run.id});
   }
-  async command(taskId:string,input:Record<string,any>){
+  async command(taskId:string,input:Record<string,any>,actor?:CanvasActor){
     return this.workspaceEdit(taskId,async(w,task,db)=>{
       const fingerprint=JSON.stringify(input);
       const previous=Object.hasOwn(w.commands,input.commandId)?w.commands[input.commandId]:undefined;
@@ -327,8 +338,7 @@ export class Store {
       await checkRevision(db,task,input.expectedRevision);
       const next=applyOperations(task,input.operations);
       validateMaterialRefs(next.graph,await this.assetsFor(db,taskId));
-      await this.persistTask(db,taskId,task.revision,next,'command');
-      versions(w,task,next);
+      await this.persistTask(db,taskId,task.revision,next,'command',w,{kind:run?'assistant':actor?.kind??'human',...(run?{runId:run.id}:{})},input.commandId);
       const stale=next.graph.nodes.filter(node=>nodeResultIsStale(task.graph,next.graph,node.id));
       if(run) this.recordPlannedImages(w,task,run,stale.filter(isImageNode).map(node=>node.id));
       const changes={staleNodeIds:stale.map(node=>node.id),executionValidation:'not_checked',runSubmitted:false,
@@ -414,11 +424,14 @@ export class Store {
   private async assetsFor(db: Db, taskId: string): Promise<Asset[]> {
     return (await db.many(`SELECT body FROM ${db.table('media_workflow_assets')} WHERE task_id=? AND task_id IN (${this.activeTaskIds(db)})`,[taskId])).map(row=>JSON.parse(row.body) as Asset);
   }
-  private async persistTask(db: Db, id: string, expectedRevision: number, next: Task, reason: string) {
+  private async persistTask(db: Db, id: string, expectedRevision: number, next: Task, reason: string, owningWorkspace?:Workspace,actor:CanvasActor={kind:'human'},commandId?:string,selectionBefore?:Record<string,AssetRef>) {
     if (next.id!==id || next.revision!==expectedRevision+1) throw new ApiError(409,'REVISION_CONFLICT','Task updates must advance exactly one revision');
     const previous=await this.lockedTask(db,id);
-    const workspace=await readWorkspace(db,id);versions(workspace,previous,next);
-    event(workspace,id,reason==='chat'?'user.message':'task.updated',{revision:next.revision});await writeWorkspace(db,id,workspace);
+    const workspace=owningWorkspace??await readWorkspace(db,id);versions(workspace,previous,next);
+    if(!selectionBefore&&Object.keys(next.imageSelections??{}).some(id=>!previous.imageSelections?.[id]))selectionBefore=Object.fromEntries((await readCanvas(db,previous)).images.map(view=>[view.id,{assetId:view.current.assetId,...(view.current.assetVersion!==undefined?{version:view.current.assetVersion}:{})}]));
+    recordCanvasChanges(workspace,previous,next,reason,actor,commandId,selectionBefore);
+    event(workspace,id,reason==='chat'?'user.message':'task.updated',{revision:next.revision});
+    if(!owningWorkspace)await writeWorkspace(db,id,workspace);
     const changed=await db.exec(`UPDATE ${db.table('media_workflow_tasks')} SET revision=?,body=? WHERE id=? AND revision=?`,[next.revision,JSON.stringify(next),id,expectedRevision]);
     if (changed!==1) throw new ApiError(409,'REVISION_CONFLICT','Task revision changed');
     await projectTask(db,next,reason,now());
@@ -550,16 +563,17 @@ export class Store {
     if(writer&&writer.taskId!==taskId)throw new ApiError(404,'RUN_NOT_FOUND','运行不属于此项目');
     if(writer&&!executionOperation(writer.operation)&&(writer.cancelRequestedAt||['interrupted','failed','unknown'].includes(writer.status)))
       throw new ApiError(409,'RUN_FINISHED','上级运行已结束，无法继续修改项目');
+    return writer;
   }
   async updateTask(id: string, expectedRevision: number, update: (task: Task, assets: Asset[]) => Promise<Task> | Task,writerId?:string): Promise<Task> {
     return this.db.transaction(async db=>{
       const current=await this.lockedTask(db,id);
-      await this.assertAgentWriter(db,id,writerId);
+      const writer=await this.assertAgentWriter(db,id,writerId);
       await checkRevision(db,current,expectedRevision);
       const assets=await this.assetsFor(db,id);
       const next=await update(current,assets);
       validateMaterialRefs(next.graph,assets);
-      await this.persistTask(db,id,current.revision,next,'updated');
+      await this.persistTask(db,id,current.revision,next,'updated',undefined,{kind:writerId?'assistant':'human',...(writer?{runId:writer.id}:{})});
       return next;
     });
   }
@@ -1074,7 +1088,7 @@ export class Store {
           const asset=assets.find(a=>a.id===ref.assetId&&a.mimeType.startsWith('image/'));
           if(asset)next=withSelection(next,view,asset,assets,false);
         }
-        if(next!==task)await this.persistTask(db,task.id,task.revision,{...next,revision:task.revision+1},'canvas.adopt');
+        if(next!==task)await this.persistTask(db,task.id,task.revision,{...next,revision:task.revision+1},'canvas.adopt',undefined,{kind:'system',runId:record.runId},undefined,Object.fromEntries(before.images.map(view=>[view.id,{assetId:view.current.assetId,...(view.current.assetVersion!==undefined?{version:view.current.assetVersion}:{})}])));
       }
       return record;
     });

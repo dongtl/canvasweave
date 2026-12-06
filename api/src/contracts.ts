@@ -54,6 +54,7 @@ export interface GoalStep { id: string; title: string; titleSource?:'system'|'pl
 export interface GoalQuestion { id: string; text: string; options: string[]; nodeIds: string[]; status: 'open' | 'answered'; answer?: string; answeredBy?: string; createdAt: string; answeredAt?: string }
 export interface WorkflowNode { id: string; type: NodeType; definitionVersion?: number; position: { x: number; y: number }; data: { label: string; config?: Record<string, unknown>; inputsValues?: Record<string, InputValue>; prompt?: string; assetId?: string; sourceIds?: string[]; [key: string]: unknown } }
 export interface WorkflowEdge { sourceNodeID: string; targetNodeID: string; sourcePortID?: string; targetPortID?: string; id?: string }
+export interface CanvasRelationship {id:string;kind:'execution'|'source';sourceNodeID:string;targetNodeID:string;inputName?:string;assetRefs?:AssetRef[];readOnly:boolean}
 export interface Workflow { schemaVersion?: 1 | 2; nodes: WorkflowNode[]; edges: WorkflowEdge[] }
 export interface NodeDefinition {
   type: string; version: number; label: string; category: string; description: string;

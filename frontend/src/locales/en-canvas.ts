@@ -61,6 +61,8 @@ export const enCanvas:Record<string,string> = {
   "图片操作":"Image actions",
   "已选择 {count} 张图片":"Selected images: {count}",
   "创作画布":"Creative canvas",
+  "工作流画布":"Workflow canvas",
+  "实线表示执行关系；虚线表示素材来源。来源线只读，可在节点设置中修改输入。":"Solid lines show execution dependencies; dashed lines show material sources. Source lines are read-only. Edit inputs in node settings.",
   "{count} 个节点":"Nodes: {count}",
   "多选":"Select multiple",
   "返回创作视图":"Creative view",

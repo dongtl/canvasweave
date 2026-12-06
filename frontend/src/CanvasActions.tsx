@@ -10,7 +10,6 @@ import { OperationPicker } from "./OperationPicker";
 import { Modal } from "./dialogs";
 import { ResultSources } from "./ResultSources";
 import {resultModelReceipt,resultRecord} from './result-sources';
-import {creationVisibility} from './creation-presentation';
 import type {DownstreamSource} from "./downstream-binding";
 import { friendlyRunError } from "./run-notice";
 import { ConfigInput } from "./NodeFields";
@@ -22,7 +21,7 @@ type Panel = {kind:"replace"|"history"|"scope";id:string} | {kind:"edit"|"compar
 type Props = {
   controls: ReactNode; nodeCount: number;
   openResult?:{id:string;runId:string}; snapshot:Snapshot; selected:CanvasImageView[]; clear():void; multiple:boolean; toggleMultiple():void;
-  relations:boolean; toggleRelations():void; addOpen:boolean; closeAdd():void;
+  addOpen:boolean; closeAdd():void;
   downstream?:DownstreamSource;
   addAfter?(image:CanvasImageView):void;
   operationSelected?:CanvasImageView[];
@@ -37,7 +36,6 @@ export function CanvasActions(p:Props) {
   const flight=useRef(false);
   useEffect(()=>{if(p.openResult){setError("");setPanel({kind:"result",...p.openResult});}},[p.openResult]);
   const images=p.snapshot.canvasImages??[], single=p.selected.length===1?p.selected[0]:undefined;
-  const visibility=creationVisibility(p.snapshot.task.graph,images);
   const image=images.find(i=>i.id===panel?.id);
   function open(next:Panel|null){if(flight.current)return;setError("");setPanel(next);}
   const close=()=>open(null);
@@ -71,15 +69,14 @@ export function CanvasActions(p:Props) {
   return <>
     <div className="content-toolbar" aria-label={tr("图片操作")}>
       <div className="canvas-heading">
-        <div className="canvas-heading-title"><strong>{single?single.label:p.selected.length?tr("已选择 {count} 张图片",{count:p.selected.length}):p.relations?tr('高级编排'):tr("创作画布")}</strong>{single?<span>{tr('当前使用 V{version}',{version:single.current.version})}</span>:!p.selected.length&&<span>{p.relations?tr("{count} 个节点",{count:p.nodeCount}):tr('{count} 个内容卡片',{count:p.nodeCount})}</span>}</div>
+        <div className="canvas-heading-title"><strong>{single?single.label:p.selected.length?tr("已选择 {count} 张图片",{count:p.selected.length}):tr("工作流画布")}</strong>{single?<span>{tr('当前使用 V{version}',{version:single.current.version})}</span>:!p.selected.length&&<span>{tr("{count} 个节点",{count:p.nodeCount})}</span>}</div>
         <div className="canvas-view-actions">
           <button aria-pressed={p.multiple} aria-label={tr("多选")} title={tr("多选")} onClick={p.toggleMultiple}><Images size={14}/><span>{tr("多选")}</span></button>
-          <button aria-label={p.relations?tr("返回创作视图"):tr("查看完整流程")} onClick={p.toggleRelations}><GitBranch size={14}/><span>{p.relations?tr("返回创作视图"):tr("查看完整流程")}</span></button>
           {!!p.selected.length&&<button onClick={()=>{p.clear();setNotice("");}} aria-label={tr("取消选择")}><X size={15}/></button>}
         </div>
         {p.controls}
       </div>
-      {!p.relations&&(visibility.hiddenNodes>0||visibility.hiddenEdges>0)&&<p className="creation-flow-hint">{tr('创作视图已收起 {nodes} 个流程节点和 {edges} 条连线，素材与解析结果仍保留。',{nodes:visibility.hiddenNodes,edges:visibility.hiddenEdges})}<span>{tr('查看完整流程可见处理步骤；选图后查看来源可见实际参考素材。')}</span></p>}
+      {!!p.snapshot.canvasRelationships?.some(line=>line.kind==='source')&&<p className="canvas-relationship-legend">{tr('实线表示执行关系；虚线表示素材来源。来源线只读，可在节点设置中修改输入。')}</p>}
       {single&&<div className="action-strip">
         <button onClick={()=>open({kind:"replace",id:single.id})}><Replace/>{tr("替换图片")}</button>
         <button onClick={()=>edit(single)}><Sparkles/>{tr("AI 修改")}</button><button onClick={()=>togglePicker("layout")}><Type/>{tr("添加文字")}</button>
@@ -92,7 +89,7 @@ export function CanvasActions(p:Props) {
       {p.selected.length>1&&<div className="action-strip"><button onClick={()=>togglePicker("fusion")}><Layers/>{tr("融合生成")}</button><button onClick={()=>togglePicker("grid")}><Images/>{tr("拼成一张")}</button><button onClick={()=>togglePicker("export")}><Package/>{tr("导出所选")}</button></div>}
       {!panel&&(notice||error)&&<p role={error?"alert":"status"}>{tr(error||notice)} <button onClick={()=>{setError("");setNotice("");}} aria-label={tr("关闭提示")}><X size={12}/></button></p>}
     </div>
-    {single&&!p.relations&&<aside className="creative-inspector" aria-label={tr('选中作品信息')}>
+    {single&&<aside className="creative-inspector" aria-label={tr('选中作品信息')}>
       <h3>{single.label}</h3><span className="current-version">{tr('当前使用 V{version}',{version:single.current.version})}</span>
       {single.candidateCount>0&&<p>{tr('{count} 个候选尚未选用',{count:single.candidateCount})}</p>}
       {selectedReceipt?.submission==='sent'&&<p>{selectedReceipt.referenceCount?tr('本版本请求携带 {count} 张参考图',{count:selectedReceipt.referenceCount}):tr('本版本请求未携带参考图')}</p>}
@@ -104,7 +101,7 @@ export function CanvasActions(p:Props) {
     </aside>}
     {general&&<OperationPicker key={recipe??(p.downstream?"after:"+p.downstream.nodeId:"catalog")} {...p} selected={p.addOpen?(p.operationSelected??p.selected):p.selected} initial={recipe} close={()=>{setRecipe(undefined);p.closeAdd();}} edit={edit} onAdded={(id,started)=>{setRecipe(undefined);p.closeAdd();p.onAdded(id,started);}}/>}
     {panel&&image&&<Modal title={panel.kind==="sources"?tr("图片来源"):panel.kind==="replace"?tr("替换图片"):panel.kind==="edit"?tr("AI 修改"):panel.kind==="compare"?tr("选择要使用的图片"):panel.kind==="scope"?tr("更新后续结果"):panel.kind==="result"?tr("处理结果"):tr("{name} · 图片版本",{name:image.label})} close={close} wide className="canvas-action-modal">
-      {panel.kind==="sources"&&<><ResultSources key={panel.assetId} assetId={panel.assetId} snapshot={p.snapshot}/><section className="read-only-relations"><h3>{tr('后续关联操作')}</h3><p>{tr('这里只读展示当前关联；实际使用的素材以上方版本记录为准。查看不会运行或修改流程。')}</p><ul>{p.snapshot.task.graph.edges.filter(e=>e.sourceNodeID===image.nodeId).map((e,i)=><li key={i}>{p.snapshot.task.graph.nodes.find(n=>n.id===e.targetNodeID)?.data.label??e.targetNodeID}</li>)}</ul><button onClick={()=>{close();if(!p.relations)p.toggleRelations();}}>{tr('进入高级编排')}</button></section><footer><button type="button" onClick={close}>{tr("返回画布")}</button></footer></>}
+      {panel.kind==="sources"&&<><ResultSources key={panel.assetId} assetId={panel.assetId} snapshot={p.snapshot}/><section className="read-only-relations"><h3>{tr('后续关联操作')}</h3><p>{tr('这里只读展示当前关联；实际使用的素材以上方版本记录为准。查看不会运行或修改流程。')}</p><ul>{p.snapshot.task.graph.edges.filter(e=>e.sourceNodeID===image.nodeId).map((e,i)=><li key={i}>{p.snapshot.task.graph.nodes.find(n=>n.id===e.targetNodeID)?.data.label??e.targetNodeID}</li>)}</ul></section><footer><button type="button" onClick={close}>{tr("返回画布")}</button></footer></>}
       {panel.kind==="replace"&&<Replacement key={image.id} image={image} images={images} assets={p.snapshot.assets} upload={p.upload} busy={saving} close={close} use={id=>void use(image,id)}/>}
       {panel.kind==="history"&&<HistoryPanel key={image.id} image={image} assets={p.snapshot.assets} busy={saving} close={close} use={id=>void use(image,id)} compare={id=>open({kind:"compare",id:image.id,assetId:id})} sources={assetId=>open({kind:"sources",id:image.id,assetId})} edit={v=>edit(image,v)}/>}
       {panel.kind==="compare"&&base&&<><div className="action-body"><p>{tr("当前使用 V{version}。对比图片后，选择是否切换。",{version:image.current.version})}</p><div className="compare-images"><Preview title={tr("当前图片")} version={image.current} assets={p.snapshot.assets}/><Preview title={base.candidate?tr("修改候选"):tr("所选版本")} version={base} assets={p.snapshot.assets}/></div>

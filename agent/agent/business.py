@@ -63,6 +63,26 @@ class BusinessAPI:
     def snapshot(self, task_id: str):
         r = self.client.get(f"/internal/tasks/{task_id}"); r.raise_for_status(); return r.json()
 
+    def canvas_context(self, task_id: str, node_ids=None, after_sequence=None, node_limit=25, include_details=False):
+        params = {'nodeLimit': node_limit, 'includeDetails': str(include_details).lower()}
+        if node_ids is not None:
+            params['nodeIds'] = json.dumps(node_ids, ensure_ascii=False)
+        if after_sequence is not None:
+            params['afterSequence'] = after_sequence
+        response = self.client.get(f'/internal/tasks/{quote(task_id, safe="")}/canvas-context', params=params)
+        response.raise_for_status()
+        return response.json()
+
+    def canvas_changes(self, task_id: str, after_sequence=0, through_sequence=None, node_id=None, limit=20):
+        params = {'afterSequence': after_sequence, 'limit': limit}
+        if through_sequence is not None:
+            params['throughSequence'] = through_sequence
+        if node_id:
+            params['nodeId'] = node_id
+        response = self.client.get(f'/internal/tasks/{quote(task_id, safe="")}/canvas-changes', params=params)
+        response.raise_for_status()
+        return response.json()
+
     def canvas_images(self, task_id: str, parent_run_id: str):
         response = self.client.get(f'/internal/tasks/{quote(task_id, safe="")}/canvas-images',
                                    params={'parentRunId': parent_run_id})

@@ -119,15 +119,15 @@ try{
   await button("对比与选用").click();await dialog.getByText("本次修改要求 · 保留轮廓，调亮背景").waitFor();
   assert.equal(await dialog.getByText("后续修改的实时配置").count(),0);check("comparison uses original producing NodeRun prompt");await shot("desktop-compare");await button("保留为候选").click();await dialog.waitFor({state:"hidden"});assert.equal(images[1].current.assetId,"amber");
   await toolbar.getByRole("button",{name:/查看版本/}).click();await dialog.locator(".version-row").filter({hasText:"V4"}).click();await button("对比候选").click();await button("使用这个版本").click();await dialog.waitFor({state:"hidden"});assert.equal(images[1].current.assetId,"candidate");
-  assert.equal(await page.locator('[data-node-id="hidden-edit"]').count(),0);
-  const beforeSources=commandLog.length;await toolbar.getByRole("button",{name:"查看来源",exact:true}).click();await dialog.getByRole('button',{name:'进入高级编排',exact:true}).waitFor();assert.equal(commandLog.length,beforeSources);await dialog.getByRole('button',{name:'返回画布',exact:true}).click();await toolbar.getByRole('button',{name:'取消选择',exact:true}).click();await toolbar.getByRole('button',{name:'查看完整流程',exact:true}).click();await page.locator('[data-node-id="hidden-edit"]').first().waitFor();assert.equal(commandLog.length,beforeSources);
+  assert.equal(await page.locator('.flow-node[data-node-id="hidden-edit"]').count(),1);
+  const beforeSources=commandLog.length;await toolbar.getByRole("button",{name:"查看来源",exact:true}).click();assert.equal(await dialog.getByRole('button',{name:'进入高级编排',exact:true}).count(),0);assert.equal(commandLog.length,beforeSources);await dialog.getByRole('button',{name:'返回画布',exact:true}).click();await toolbar.getByRole('button',{name:'取消选择',exact:true}).click();assert.equal(await toolbar.getByRole('button',{name:'查看完整流程',exact:true}).count(),0);await page.locator('[data-node-id="hidden-edit"]').first().waitFor();assert.equal(commandLog.length,beforeSources);
   const card=page.locator('.flow-node[data-node-id="source"]');
   await card.locator("summary").filter({hasText:"快速编辑"}).click();
   const savedGraph=page.waitForResponse(r=>r.url().endsWith("/graph")&&r.request().method()==="PATCH");
   await card.getByRole("textbox",{name:"节点名称",exact:true}).fill("已调整名称");
   await savedGraph;assert(graph.nodes.some(n=>n.id==="hidden-edit"));assert(graph.edges.some(e=>e.targetNodeID==="hidden-edit"));
   check("editing a visible card retains hidden candidate and edges");
-  await toolbar.getByRole("button",{name:"返回创作视图"}).click();
+
   await pick(1);
   check("historical base pinned, current preserved until use, candidate relation view toggles without graph writes");
   await toolbar.getByRole("button",{name:/更新后续结果/}).click();const boxes=dialog.getByRole("checkbox");await boxes.first().uncheck();assert.equal(await boxes.nth(1).isChecked(),false);await boxes.nth(1).check();assert.equal(await boxes.first().isChecked(),true);await shot("desktop-scope");
@@ -151,7 +151,7 @@ try{
   defs.splice(defs.findIndex(d=>d.type==="image.grid"),1);await page.reload();await page.getByRole("button",{name:"画布",exact:true}).click();await pick(0);await toolbar.getByRole("button",{name:"多选",exact:true}).click();await pick(1);await toolbar.getByRole("button",{name:"拼成一张"}).click();
   await dialog.getByText("当前目录暂未提供这个操作。",{exact:true}).waitFor();
   assert.equal(await dialog.getByRole("button",{name:"添加并生成",exact:true}).count(),0);check("unavailable local recipe never falls back to a paid operation");
-  await button("关闭").click();await page.getByRole("button",{name:"放大查看violet.png",exact:true}).click();
+  await button("关闭").click();await page.locator('.flow-node[data-node-id="source"]').getByRole("button",{name:"放大查看violet.png",exact:true}).click();
   await dialog.getByRole("button",{name:"查看图片版本：V1",exact:true}).click();
   await dialog.getByLabel("修改说明",{exact:true}).fill("核对历史底图位置");await button("生成修改版").click();
   await dialog.getByText("生成修改候选",{exact:true}).waitFor();
@@ -160,7 +160,7 @@ try{
   await button("返回画布").click();await page.setViewportSize({width:1440,height:1000});await page.getByRole("button",{name:"双栏",exact:true}).click();
   task.messages.push({id:"old-result",role:"assistant",text:"历史结果定位",refs:[{assetId:"uploaded",nodeId:"source",version:2},{assetId:"candidate",nodeId:"hidden-edit",version:32}],createdAt:new Date().toISOString()});task.revision++;
   await page.getByRole("button",{name:/fixture-upload.png.*定位到画布/}).click();
-  await page.locator('.workbench-mode-switch').getByRole('button',{name:'高级编排',exact:true}).click();
+  assert.equal(await page.locator('.workbench-mode-switch').count(),0);
   await page.locator('.flow-node[data-node-id="source"]').getByRole("button",{name:"修改图片",exact:true}).click();await dialog.locator('.region-surface img[src*="uploaded"]').waitFor();
   await dialog.getByLabel("修改说明",{exact:true}).fill("修改定位的历史图");await button("生成修改版").click();
   await dialog.getByText("生成修改候选",{exact:true}).waitFor();assert.equal(images[1].current.assetId,"candidate");await button("返回画布").click();
@@ -172,9 +172,9 @@ try{
   assert.deepEqual(citedCandidate.contextRefs,[{assetId:"candidate",version:32}]);
   assert.deepEqual(citedCandidate.canvasContext,[{contentId:images[1].id,assetId:"candidate",version:32}]);
   assert.equal(citedCandidate.message,"  引用这个历史候选  ");
-  await toolbar.getByRole("button",{name:"返回创作视图"}).click();
+
   check("locating a historical result edits the displayed file and locating a hidden candidate reveals its producer");
-  await page.getByRole("button",{name:"放大查看violet.png",exact:true}).click();await button("查看图片版本：V1").click();await button("引用到对话").click();
+  await page.locator('.flow-node[data-node-id="source"]').getByRole("button",{name:"放大查看violet.png",exact:true}).click();await button("查看图片版本：V1").click();await button("引用到对话").click();
   async function sendText(text){
     const saved=page.waitForResponse(r=>r.url().endsWith("/chat")&&r.request().method()==="POST");
     await page.getByLabel("向助手描述要求",{exact:true}).fill(text);await page.getByRole("button",{name:"发送",exact:true}).click();

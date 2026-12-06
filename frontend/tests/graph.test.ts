@@ -47,6 +47,60 @@ test("编辑器转换不丢失节点参数、位置和关联资产", () => {
   assert.deepEqual(fromFlow(toFlow(graph)), graph);
 });
 
+test('derived source relationships display alongside execution edges but never enter a saved graph',()=>{
+ const workflow={schemaVersion:2,nodes:[...graph.nodes,{...graph.nodes[0],id:'source'},{...graph.nodes[0],id:'input'}],edges:[{id:'execution-1',sourceNodeID:'input',targetNodeID:'source'}]};
+ const relationships=[{id:'source:fixed-image',kind:'source',sourceNodeID:'source',targetNodeID:'image-1',inputName:'references',assetRefs:[{assetId:'reference',version:3}],readOnly:true}];
+ const rendered=toFlow(workflow,relationships);
+ assert.deepEqual(rendered.edges.map(edge=>edge.id),['execution-1','source:fixed-image']);
+ assert.deepEqual(fromFlow(rendered,workflow),workflow);
+ assert.deepEqual(fromFlow(toFlow(workflow)),workflow,'old snapshots with no relationships remain editable');
+});
+
+test('a direct execution edge remains the only editable line for a node pair with a material source',()=>{
+ const workflow={schemaVersion:2,nodes:[...graph.nodes,{...graph.nodes[0],id:'source'}],edges:[{id:'execution-1',sourceNodeID:'source',targetNodeID:'image-1'}]};
+ const relationships=[{id:'source:overlap',kind:'source',sourceNodeID:'source',targetNodeID:'image-1',inputName:'references',assetRefs:[{assetId:'a',version:1}],readOnly:true}];
+ const before=JSON.stringify(relationships);
+ assert.deepEqual(toFlow(workflow,relationships).edges,workflow.edges);
+ assert.equal(JSON.stringify(relationships),before,'source binding details remain available in the projection');
+ const disconnected={...workflow,edges:[]};
+ assert.equal(toFlow(disconnected,relationships).edges[0].id,'source:overlap','after unlinking execution, the configured fixed source remains visible');
+});
+
+test('source line removal or reconnection cannot become scheduling mutations or delete its real input binding',()=>{
+ const original={schemaVersion:2,nodes:graph.nodes,edges:[]};
+ const contaminated={...structuredClone(original),edges:[{id:'source:fixed-image',sourceNodeID:'image-1',targetNodeID:'other',data:{canvasSourceId:'source:fixed-image'}}]};
+ assert.deepEqual(diffGraph(original,contaminated),[]);
+ const flow=toFlow(original);
+ flow.edges.push({id:'source:fixed-image',sourceNodeID:'image-1',targetNodeID:'other',data:{canvasSourceId:'source:fixed-image'}});
+ flow.nodes[0].data.prompt='新的完整提示词';
+ const edited=fromFlow(flow,original);
+ assert.deepEqual(diffGraph(original,edited),[{type:'update_node',id:'image-1',data:{prompt:'新的完整提示词'}}]);
+});
+
+test('legacy execution ids beginning with source retain their condition ports and survive unrelated edge edits',()=>{
+ const workflow={schemaVersion:2,nodes:[{...graph.nodes[0],id:'branch',type:'condition'},graph.nodes[0],{...graph.nodes[0],id:'other'}],edges:[
+  {id:'source:manual',sourceNodeID:'branch',sourcePortID:'true',targetNodeID:'image-1',targetPortID:'input'},
+  {id:'other-edge',sourceNodeID:'image-1',targetNodeID:'other'}
+ ]};
+ const rendered=toFlow(workflow);
+ assert.deepEqual(rendered.edges,workflow.edges);
+ assert.deepEqual(fromFlow(rendered,workflow),workflow);
+ const serialized=structuredClone(rendered);
+ delete serialized.edges[0].id;
+ assert.deepEqual(fromFlow(serialized,workflow),workflow,'FlowGram id omission does not change a legacy branch edge');
+ const changed=structuredClone(workflow);changed.edges.pop();
+ assert.deepEqual(diffGraph(workflow,changed),[{type:'set_edges',edges:[workflow.edges[0]]}]);
+});
+
+test('FlowGram line metadata cannot leak source edges when its serializer omits line ids',()=>{
+ const original={schemaVersion:2,nodes:graph.nodes,edges:[{id:'execution-id',sourceNodeID:'source',targetNodeID:'image-1'}]};
+ const serialized=toFlow(original);
+ delete serialized.edges[0].id;
+ serialized.edges.push({sourceNodeID:'source',targetNodeID:'image-1',data:{canvasSourceId:'source:fixed'}});
+ assert.deepEqual(fromFlow(serialized,original),original);
+ assert.deepEqual(diffGraph(original,fromFlow(serialized,original)),[],'reading source lines cannot create a no-op execution-edge save');
+});
+
 test("复制集合时重映射来源并清除跨任务素材，保留常量文本", () => {
   const value = { type: "collection", content: [
     { type: "ref", content: ["image-1", "images", "0"] },

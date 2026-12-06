@@ -26,6 +26,7 @@ from .planning import parse_json, planning_prompt, validate_plan
 from .v2 import V2Executor
 from .canvas_tools import build_canvas_tools
 from .conversation import DeepConversation
+from .canvas_context import canvas_scope
 from .delivery_review import build_authoritative_delivery_context, build_delivery_context, delivery_report_text, is_image_execution_resume
 from .execution_recovery import resume_context
 from .delivery_reviewer import DeliveryReviewer, delivery_execution_blocked
@@ -513,11 +514,35 @@ class AgentRuntime:
             goal = workspace.get('goal') or {}
             if run.get('goalId') and (goal.get('id') != run['goalId'] or goal.get('status') == 'stopped'):
                 raise RunInterrupted('当前目标已停止或被替换，保留已经产生的结果。')
+            member = None
             if run.get('agentTaskId'):
                 member = next((row for row in workspace.get('agentTasks', []) if row['id'] == run['agentTaskId']), None)
                 if not member or member.get('status') == 'cancelled' or member.get('runId') != run['id']:
                     raise RunInterrupted('此专家工作已停止或被新的分工取代。')
                 observe.steering_revision = len(member.get('steering') or [])
+            if callable(getattr(self.api, 'canvas_context', None)):
+                # A fresh baseline on every step avoids cursor inheritance through
+                # checkpoint files/native short tasks. API failures propagate;
+                # production never substitutes stale snapshot/history facts.
+                current = self.api.canvas_context(task_id,
+                    node_ids=canvas_scope(snapshot, run, member), node_limit=25)
+                if current.get('protocol') != 'canvas-context/1' or current.get('projectId') != task_id:
+                    raise ValueError('无法核对当前画布状态协议或项目，已停止本轮处理。')
+                if run.get('goalId') and current.get('goalId') != run['goalId']:
+                    raise RunInterrupted('读取期间目标已变化，保留已经产生的结果。')
+                view = current.get('view') or {}
+                if any(type(view.get(key)) is not int for key in
+                       ('taskRevision', 'semanticRevision', 'layoutRevision', 'eventSequence')):
+                    raise ValueError('当前画布读取缺少一致版本水位，已停止本轮处理。')
+                observe.task_revision = view['taskRevision']
+                observe.semantic_revision = view['semanticRevision']
+                current = dict(current, turnReferences=run.get('canvasContext') or run.get('contextRefs') or [],
+                    contextRefs=run.get('contextRefs') or [],
+                    selectedNodeIds=run.get('selectedNodeIds') or run.get('nodeIds') or [],
+                    trigger={key: run[key] for key in ('id', 'operation', 'goalId', 'agentTaskId', 'resumeEventIds') if key in run})
+                return json.dumps(current, ensure_ascii=False, default=str)
+            # Compatibility with older in-process API test doubles only. The
+            # real BusinessAPI always defines canvas_context and cannot enter.
             observe.task_revision = snapshot['task']['revision']
             observe.semantic_revision = workspace.get('semanticRevision')
             text = observation_context(snapshot, workspace, run)
@@ -675,6 +700,8 @@ class AgentRuntime:
         v2 = latest.get('graph', {}).get('schemaVersion') == 2
         if v2:
             run = run or {'id': run_id, 'operation': 'chat'}
+            run = dict(run, selectedNodeIds=(selected_node_ids if selected_node_ids is not None else
+                run.get('selectedNodeIds') or run.get('nodeIds') or []))
             inputs, resources = self._agent_inputs(task_id, run)
             request_review = None
             authoritative = callable(getattr(self.api, 'delivery_report', None))

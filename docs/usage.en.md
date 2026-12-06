@@ -16,13 +16,13 @@ Describe your goal on the home page, optionally add multiple mixed PPTX, DOCX, P
 
 If submission is interrupted, **Check and continue this creation** reuses this page's known project, upload receipts and conversation request ID. If you refresh, find the saved project in the project list before starting again.
 
-**Create** prioritizes works and pending images. Select an image to see its exact version and actions: replace, AI edit, compare, add a next step or update downstream results. **Advanced workflow** shows all nodes, links and parameters for the same project. Switching views does not execute anything.
+The canvas shows one complete editable workflow, including inputs, extraction, prompts, processing steps and results. Select an image to see its exact version and actions: replace, AI edit, compare, add a next step or update downstream results. Open detailed parameters when needed.
 
-**View sources and relationships** opens read-only evidence for that image version. Current downstream links describe the current plan; actual reference use is established by execution evidence. Choose **Enter advanced workflow** to edit the full graph.
+**View sources and relationships** opens read-only evidence for that image version. Current downstream links describe the current plan; actual reference use is established by execution evidence. Solid lines show execution dependencies; dashed lines show material sources. Source lines are read-only: change their input bindings in node settings. Execution links remain directly editable.
 
-Create view explains how many nodes and connections it hides. Choose **View complete workflow** above the canvas or **Advanced workflow** at the top to see uploaded inputs, document extraction and every saved processing step. No image selection is required. Switching views neither removes nodes nor reruns processing.
+All saved steps are visible without switching modes. Use **Fit view** to see the whole workflow, or locate a specific step from an image's source panel. Viewing does not rerun extraction or generation.
 
-Workflow connections describe step relationships. Fixed material versions are retained in image inputs and source evidence and may have no dynamic connection. To check which materials a particular image actually used, select it and choose **View sources**; connection counts alone do not establish reference use.
+Execution links describe scheduling dependencies; source links are derived from saved input bindings. Fixed material versions do not automatically follow later changes. A direct execution link takes visual precedence over a duplicate source link. To check which materials were actually submitted for an image, select it and choose **View sources**, using execution evidence rather than line counts.
 
 Recovery cards distinguish automatic recovery, missing information, model configuration and uncertain outcomes. Follow their next action. **Verify original request** refreshes existing records without submitting a new image request. Details retain the failures and corrections.
 
@@ -34,7 +34,7 @@ You decide the creative subject and style. A task without source materials can p
 
 ## Arrange the canvas and make room
 
-Use **Auto arrange** when cards overlap or a flow becomes long. Create view arranges visible works; Advanced workflow arranges the full graph by processing relationships. Separate branches wrap to fit the current canvas width. Arrangement only moves cards and does not regenerate images.
+Use **Auto arrange** when cards overlap or a flow becomes long. It arranges the full graph by processing relationships. Separate branches wrap to fit the current canvas width. Arrangement only moves cards and does not regenerate images.
 
 You can undo the arrangement during the current page session. Later manual moves, additions, or deletions prevent an old undo from overwriting the newer layout. Refreshing preserves saved coordinates, while the undo action belongs to the current page session.
 
@@ -99,7 +99,7 @@ Use **Select multiple**, then click images in the order you want, or hold Shift 
 | Read PPTX, DOCX, or PDF materials | Read documents | Local extraction |
 | Package selected files | Export selected | Local ZIP creation |
 
-The operation picker explains inputs, results, and whether a model is called. **Add operation only** saves settings; **Add and run** begins processing. The advanced flow view retains the complete node catalogue.
+The operation picker explains inputs, results, and whether a model is called. **Add operation only** saves settings; **Add and run** begins processing. The complete node catalogue remains available in the same workflow.
 
 ## Update results after changing a source
 

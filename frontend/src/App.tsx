@@ -7,7 +7,7 @@ import type { Task, Asset, Workflow, WorkflowNode, ResultRef, GraphOperation, No
 import { api, ApiError, fileUrl, type Snapshot } from "./api";
 import { CanvasActions } from "./CanvasActions";
 import { captureDownstream, sourceContextError, type DownstreamSource } from "./downstream-binding";
-import { contentGraph, restoreContentGraph, selectedImages, chatImageRefs, knownReceipt, unresolvedEdit, revealRelations } from "./canvas-actions";
+import { contentGraph, restoreContentGraph, selectedImages, chatImageRefs, knownReceipt, unresolvedEdit } from "./canvas-actions";
 import type { CanvasSubmit, CanvasIntent } from "./api";
 import { FlowCanvas } from "./FlowCanvas";
 import {ImageGallery} from './ImageGallery';
@@ -32,7 +32,6 @@ import { AgentSettings } from "./AgentSettings";
 import { ModelSettings } from "./ModelSettings";
 import {StartCreation,type CreationDraft} from './StartCreation';
 import {creationAttempt,beginCreation,discardRejectedFile,type CreationAttempt} from './creation-entry';
-import {creationGraph,restoreCreationGraph,arrangeCreationGraph,canvasPresentation,revealCreationTarget} from './creation-presentation';
 import { friendlyRunError } from "./run-notice";
 import { Resources } from "./Resources";
 import { TaskActivities, CurrentActivitySummary, activityStatusLabels } from "./TaskActivities";
@@ -177,7 +176,7 @@ export function App() {
     const [tasks, setTasks] = useState<Task[]>([]), [tasksLoading, setTasksLoading] = useState(true), [switching, setSwitching] = useState(false), [taskId, setTaskId] = useState<string | null>(() => taskFromUrl(window.location.href)), [snapshot, setSnapshot] = useState<Snapshot | null>(null);
     const [layout, setLayout] = useState<"chat" | "both" | "canvas">(() => window.innerWidth < 780 ? "chat" : "both"), [createOpen, setCreateOpen] = useState(false), [resourceOpen, setResourceOpen] = useState(false), [agentSettingsOpen, setAgentSettingsOpen] = useState(false), [addOpen, setAddOpen] = useState(false);
     const [guideOpen, setGuideOpen] = useState(false);
-    const [multiImage, setMultiImage] = useState(false), [relations, setRelations] = useState(false);
+    const [multiImage, setMultiImage] = useState(false);
     const [downstream, setDownstream] = useState<DownstreamSource>();
     const [canvasResult, setCanvasResult] = useState<{
         id: string;
@@ -343,12 +342,6 @@ export function App() {
         setMultiImage(false);
         setCanvasResult(undefined);
         setGuideOpen(false);
-        try {
-            setRelations(taskId ? localStorage.getItem("canvas:relations:" + taskId) === "true" : false);
-        }
-        catch {
-            setRelations(false);
-        }
         setCurrentActivity(undefined);
         setSelectedRunId(undefined);
         setSettings(null);
@@ -627,7 +620,7 @@ export function App() {
             }
             const geometry = pending || undo ? undefined : readCanvasGeometry.current?.();
             const change = pending?.change ?? (undo && undoChange ? undoChange
-                : layoutChange(before, relations||before.schemaVersion!==2?arrangeCanvas(before, geometry?.measurements, geometry?.viewport):arrangeCreationGraph(before,snap.canvasImages??[],geometry?.measurements,geometry?.viewport)));
+                : layoutChange(before, arrangeCanvas(before, geometry?.measurements, geometry?.viewport)));
             if (!change.positions.some(({ expectedPosition, position }) => expectedPosition.x !== position.x || expectedPosition.y !== position.y)) {
                 setFitRevision(value => value + 1);
                 return;
@@ -911,9 +904,6 @@ export function App() {
         setTimeout(() => requestInput.current?.focus(), 0);
     }
     function focusOnCanvas(next: CanvasFocus) {
-        const graph = draftRef.current ?? current.current?.task.graph;
-        if (graph && (revealRelations(graph, next.nodeIds ?? [next.nodeId])||revealCreationTarget(graph,current.current?.canvasImages??[],next.nodeIds??[next.nodeId])))
-            setRelations(true);
         setFocus(next);
     }
     function locate(ref: ResultRef) {
@@ -1301,7 +1291,7 @@ export function App() {
     const viewingSlot = snapshot?.canvasImages?.find(view => view.id === viewer?.contentId);
     const staleImages = snapshot ? stalePictureLabels(message, snapshot) : [];
     const selectedPictures = staleImages.length ? [] : selectedImages(snapshot?.canvasImages ?? [], imageIds);
-    const displayGraph = graph && (relations ? graph : creationGraph(graph,snapshot?.canvasImages??[]));
+    const displayGraph = graph;
     const galleryNode=gallery?.taskId===taskId?graph?.nodes.find(n=>n.id===gallery.nodeId):undefined;
     const galleryItems=useMemo(()=>{
         if(!galleryNode||!snapshot)return [];
@@ -1382,14 +1372,13 @@ export function App() {
         </div>}
         {!taskId && <div className="home-context"><span>{tr("\u5DE5\u4F5C\u7A7A\u95F4")}</span><ChevronRight size={14}/><strong>{tr("\u9879\u76EE")}</strong></div>}
         {taskId && snapshot && projectView === "canvas" && <div className="layout-tabs" aria-label={tr("\u5DE5\u4F5C\u533A\u5E03\u5C40")}>{(["chat", "both", "canvas"] as const).map((value, index) => <button key={value} aria-pressed={layout === value} onClick={() => setLayout(value)}>{[tr("\u5BF9\u8BDD"), tr("\u53CC\u680F"), tr("\u753B\u5E03")][index]}</button>)}</div>}
-        {taskId&&snapshot?.task.graph.schemaVersion===2&&projectView==='canvas'&&<div className="workbench-mode-switch" aria-label={tr('创作与编排模式')}><button aria-pressed={!relations} onClick={()=>{setRelations(false);try{localStorage.setItem('canvas:relations:'+taskId,'false');}catch{}}}>{tr('创作')}</button><button aria-pressed={relations} onClick={()=>{setRelations(true);try{localStorage.setItem('canvas:relations:'+taskId,'true');}catch{}}}>{tr('高级编排')}</button></div>}
         <LanguageSwitcher/>
         {taskId ? <div className="task-actions">
           <button disabled={!snapshot || busy || switching} onClick={() => fileInput.current?.click()} aria-label={tr("\u4E0A\u4F20\u6750\u6599")} title={tr("\u4E0A\u4F20 PPTX\u3001DOCX\u3001PDF \u6216\u56FE\u7247")}>
             <Upload size={15}/>
             <span className="action-label">{tr("\u4E0A\u4F20\u7D20\u6750")}</span>
           </button>
-          <button className={relations?"primary":"advanced-run-entry"} hidden={!relations&&snapshot?.task.graph.schemaVersion===2} aria-label={tr("\u8FD0\u884C\u6D41\u7A0B")} disabled={!snapshot || busy || switching || Boolean(draft)} onClick={() => void perform(runWorkflow)}>
+          <button className="primary" aria-label={tr("\u8FD0\u884C\u6D41\u7A0B")} disabled={!snapshot || busy || switching || Boolean(draft)} onClick={() => void perform(runWorkflow)}>
             <Play size={15}/>
             <span className="action-label">{tr("\u8FD0\u884C\u6D41\u7A0B")}</span>
           </button>
@@ -1605,12 +1594,9 @@ export function App() {
             </form>
           </section>
           <section className="canvas-panel">
-            {graph?.schemaVersion === 2 ? <CanvasActions key={"actions:" + taskId} openResult={canvasResult} snapshot={snapshot} selected={selectedPictures} clear={clearImageSelection} nodeCount={displayGraph?.nodes.length ?? 0} controls={canvasControls} multiple={multiImage} toggleMultiple={() => setMultiImage(v => !v)} relations={relations} toggleRelations={() => { const next = !relations; setRelations(next); try {
-                localStorage.setItem("canvas:relations:" + taskId, String(next));
-            }
-            catch { /* Storage may be disabled. */ } }} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} addAfter={image=>{const node=graph.nodes.find(n=>n.id===image.nodeId);if(node)addAfter(node);}} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
+            {graph?.schemaVersion === 2 ? <CanvasActions key={"actions:" + taskId} openResult={canvasResult} snapshot={snapshot} selected={selectedPictures} clear={clearImageSelection} nodeCount={displayGraph?.nodes.length ?? 0} controls={canvasControls} multiple={multiImage} toggleMultiple={() => setMultiImage(v => !v)} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} addAfter={image=>{const node=graph.nodes.find(n=>n.id===image.nodeId);if(node)addAfter(node);}} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
                 : <div className="canvas-heading"><strong>{tr("\u521B\u4F5C\u753B\u5E03")}</strong>{canvasControls}</div>}
-            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} presentation={canvasPresentation(graph,relations)} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
+            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} relationships={snapshot.canvasRelationships} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
                     const image = snapshot.canvasImages?.find(item => item.id === id);
                     if (!image)
                         return;
@@ -1620,7 +1606,7 @@ export function App() {
                         const images = !multiple ? [image] : picked ? old.images.filter(item => item.id !== id) : [...old.images, image];
                         return { ...old, images, node: null, asset: null, picture: undefined };
                     });
-                }} clearImages={clearImageSelection} assets={snapshot.assets} focus={focus} onChange={visible => editGraph(relations ? visible : restoreCreationGraph(graph, visible, displayGraph.nodes.map(n=>n.id)))} onEdit={setSettings} onCite={cite} onView={setViewing} onBrowseImages={browseImages} onAdd={addOperation} onAddAfter={addAfter} onUpload={() => fileInput.current?.click()} onDescribe={() => { setLayout(window.innerWidth < 780 ? "chat" : "both"); requestAnimationFrame(() => requestInput.current?.focus()); }} onDelete={ids => void perform(() => removeNodes(ids))} deleting={busy || switching} definitions={definitions} nodeRuns={snapshot.nodeRuns ?? []} runs={snapshot.runs} onRun={node => void perform(() => runNode(node.id))}/>)}
+                }} clearImages={clearImageSelection} assets={snapshot.assets} focus={focus} onChange={editGraph} onEdit={setSettings} onCite={cite} onView={setViewing} onBrowseImages={browseImages} onAdd={addOperation} onAddAfter={addAfter} onUpload={() => fileInput.current?.click()} onDescribe={() => { setLayout(window.innerWidth < 780 ? "chat" : "both"); requestAnimationFrame(() => requestInput.current?.focus()); }} onDelete={ids => void perform(() => removeNodes(ids))} deleting={busy || switching} definitions={definitions} nodeRuns={snapshot.nodeRuns ?? []} runs={snapshot.runs} onRun={node => void perform(() => runNode(node.id))}/>)}
             <footer className="canvas-footer">
               <span>{tr("\u70B9\u9009\u56FE\u7247\u8FDB\u884C\u64CD\u4F5C\uFF0CShift \u53EF\u591A\u9009")}</span>
               <button type="button" onClick={() => setGuideOpen(true)}>{tr("\u753B\u5E03\u64CD\u4F5C\u5165\u95E8")}</button>

@@ -3,12 +3,14 @@ import type { Task, Asset, Run, Workflow, GraphOperation, NodeDefinition, NodeRu
 import { diagnostics, safePath, validRequestId } from "./diagnostics.ts";
 import type { AgentResourceChanges, AgentResources, AgentWorkspace } from "./agent-collaboration";
 import type { PromptResource, PromptResourceList } from "./prompt-resources";
+import type { CanvasRelationship } from './graph';
 export interface Snapshot {
     task: Task;
     assets: Asset[];
     runs: Run[];
     nodeRuns: NodeRun[];
     canvasImages: import("./generated/contracts").CanvasImageView[];
+    canvasRelationships?: CanvasRelationship[];
 }
 export class ApiError extends Error {
     status: number;

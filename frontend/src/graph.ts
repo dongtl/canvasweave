@@ -1,5 +1,19 @@
 import {t as tr,getLocale} from './i18n.ts';
-import type { Workflow, WorkflowNode, GraphOperation, Asset, ResultRef, } from "./generated/contracts";
+import type { Workflow, WorkflowNode, GraphOperation, Asset, AssetRef, ResultRef, } from "./generated/contracts";
+/** Read projection only: source relationships must never become execution edges. */
+export interface CanvasRelationship {
+    id: string;
+    kind: 'execution' | 'source';
+    sourceNodeID: string;
+    targetNodeID: string;
+    inputName?: string;
+    assetRefs?: AssetRef[];
+    readOnly: boolean;
+}
+export const isSourceLine = (line: {id?: string; kind?: string; readOnly?: boolean; data?: {canvasSourceId?: string}; lineData?: {canvasSourceId?: string}}) =>
+    line.kind === 'source' && line.readOnly === true ||
+    [line.data?.canvasSourceId, line.lineData?.canvasSourceId].some(id => id?.startsWith('source:'));
+const executionEdges = <T extends {id?: string}>(edges: T[]) => edges.filter(edge => !isSourceLine(edge));
 type FlowDocument = {
     schemaVersion?: 1 | 2;
     nodes: Array<{
@@ -20,9 +34,16 @@ type FlowDocument = {
         sourcePortID?: string | number;
         targetPortID?: string | number;
         id?: string;
+        data?: {canvasSourceId?: string};
     }>;
 };
-export function toFlow(graph: Workflow): FlowDocument {
+export function toFlow(graph: Workflow, relationships: CanvasRelationship[] = []): FlowDocument {
+    const ids = new Set(graph.nodes.map(node => node.id));
+    const execution = executionEdges(graph.edges);
+    const sourceLines = relationships.filter(line => line.kind === 'source' && isSourceLine(line) &&
+        ids.has(line.sourceNodeID) && ids.has(line.targetNodeID) && line.sourceNodeID !== line.targetNodeID &&
+        !execution.some(edge => edge.sourceNodeID === line.sourceNodeID && edge.targetNodeID === line.targetNodeID))
+        .map(({id, sourceNodeID, targetNodeID}) => ({id, sourceNodeID, targetNodeID, data:{canvasSourceId:id}}));
     return {
         ...(graph.schemaVersion ? { schemaVersion: graph.schemaVersion } : {}),
         nodes: graph.nodes.map((n) => ({
@@ -36,7 +57,7 @@ export function toFlow(graph: Workflow): FlowDocument {
             },
             data: structuredClone(n.data),
         })),
-        edges: structuredClone(graph.edges),
+        edges: structuredClone([...execution, ...sourceLines]),
     };
 }
 export function fromFlow(flow: FlowDocument, baseline?: Workflow): Workflow {
@@ -57,15 +78,20 @@ export function fromFlow(flow: FlowDocument, baseline?: Workflow): Workflow {
             position: n.meta?.position ?? { x: 0, y: 0 },
             data: { label: String(n.type), ...n.data },
         })),
-        edges: flow.edges.map((edge) => ({
-            ...edge,
+        edges: executionEdges(flow.edges).map((edge) => {
+            const stored = baseline?.edges.find(old => old.sourceNodeID === edge.sourceNodeID && old.targetNodeID === edge.targetNodeID &&
+                String(old.sourcePortID ?? '') === String(edge.sourcePortID ?? '') && String(old.targetPortID ?? '') === String(edge.targetPortID ?? ''));
+            const {data: _displayData, ...execution} = edge;
+            return {
+            ...stored,
+            ...execution,
             ...(edge.sourcePortID !== undefined
                 ? { sourcePortID: String(edge.sourcePortID) }
                 : {}),
             ...(edge.targetPortID !== undefined
                 ? { targetPortID: String(edge.targetPortID) }
                 : {}),
-        })) as Workflow["edges"],
+        };}) as Workflow["edges"],
     };
 }
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -203,8 +229,9 @@ export function diffGraph(before: Workflow, after: Workflow): GraphOperation[] {
                 ...(unsetData.length ? { unsetData } : {}),
             });
     }
-    if (!equal(before.edges, after.edges))
-        operations.push({ type: "set_edges", edges: after.edges });
+    const beforeEdges = executionEdges(before.edges), afterEdges = executionEdges(after.edges);
+    if (!equal(beforeEdges, afterEdges))
+        operations.push({ type: "set_edges", edges: afterEdges });
     return operations;
 }
 export function resolveResult(ref: ResultRef, assets: Asset[], graph: Workflow) {
