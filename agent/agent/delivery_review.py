@@ -7,13 +7,17 @@ import uuid
 from typing import Annotated
 from typing_extensions import NotRequired
 
+import httpx
 from langchain.agents.middleware import AgentMiddleware, AgentState, hook_config
 from langchain.agents.middleware.types import PrivateStateAttr
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 
-from .tool_output_recovery import ModelOutputError
+from .business import api_error_code
+from .diagnostics import public_diagnostic_text
 from .output_selection import latest_effective_node_runs
+from .runtime_control import RunInterrupted
+from .tool_output_recovery import ModelOutputError
 
 
 def _merge(left, right):
@@ -142,6 +146,13 @@ def build_authoritative_delivery_context(api, task_id, run):
     return context
 
 
+def build_authoritative_completion(api, task_id, run_id, ensure_running):
+    def complete():
+        ensure_running()
+        return api.update_goal(task_id, {'parentRunId': run_id, 'status': 'completed'})
+    return complete
+
+
 def delivery_report_text(report, locale=None):
     status = report['status']
     headline = {
@@ -168,6 +179,7 @@ def delivery_report_text(report, locale=None):
                   'OUTPUT_UNAVAILABLE':'A required output is not available.',
                   'CURRENT_INPUTS':'An output uses outdated inputs.',
                   'REFERENCE_COVERAGE':'Actual image inputs do not cover the declared source items.',
+                  'REFERENCE_COVERAGE_SOURCES_REQUIRED':'Reference coverage checks need declared source items (inputItemIds). Remove this check if source coverage is not required.',
                   'OUTPUT_PROVENANCE':'The asset does not match its declared output node.',
                   'OUTPUT_COUNT':'Output count or uniqueness does not match the acceptance plan.',
                   'MEDIA_TYPE':'The output media type does not match the acceptance plan.',
@@ -191,13 +203,16 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                         'select_canvas_image', 'edit_canvas_image', 'patch_workflow', 'bind_input', 'connect_ports',
                         'verify_current_results'}
 
-    def __init__(self, context, review_only=False, recovery_context=None, emit=None, locale=None):
+    _closed_statuses = {'completed', 'deliverable'}
+
+    def __init__(self, context, review_only=False, recovery_context=None, emit=None, locale=None, *, completion=None):
         self.context = context
         self.review_only = review_only
         self.delivery_scope = review_only
         self.recovery_context = recovery_context
         self.emit = emit
         self.locale = locale
+        self.completion = completion
         self.stalled = {}
 
     def wrap_tool_call(self, request, handler):
@@ -221,19 +236,37 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
             self.delivery_scope = True
         if completion:
             report = self.context(True)
-            rejected_delivery = isinstance(result, ToolMessage) and 'DELIVERY_NOT_READY' in str(result.content)
+            rejected_delivery = isinstance(result, ToolMessage) and any(
+                code in str(result.content) for code in ('DELIVERY_NOT_READY', 'DELIVERY_SCOPE_CHANGED'))
             if report and (report.get('acceptanceRevision') is not None or rejected_delivery or self.delivery_scope):
                 self.delivery_scope = True
         return result
 
-    def _facts_reply(self,message,report,recovery,stopped=False):
+    @staticmethod
+    def _unknown(recovery):
+        return (recovery.get('unknownNodeIds') or recovery.get('mode') == 'verify' or
+                any(problem.get('submission') == 'unknown' or problem.get('recovery') == 'verify'
+                    for problem in recovery.get('failures') or []))
+
+    @staticmethod
+    def _waiting(recovery):
+        return (recovery.get('pending') or recovery.get('waitingUser') or recovery.get('questions') or
+                recovery.get('goalStatus') == 'waiting_user')
+
+    def _facts_reply(self,message,report,recovery,exhausted=False,note=None):
         lines=[]
-        if stopped:
+        if exhausted:
             lines.append('Automatic recovery made no further progress. The task remains incomplete; saved results are preserved.' if self.locale=='en'
                          else '自动恢复未取得新的进展，任务尚未完成；已保留现有结果。')
         if report:lines.append(delivery_report_text(report,self.locale))
+        if note:lines.append(note)
         if recovery.get('pending'):
             lines.append('Work is queued or running.' if self.locale=='en' else '任务仍在排队或执行中。')
+        if recovery.get('waitingUser') or recovery.get('questions') or recovery.get('goalStatus') == 'waiting_user':
+            lines.append('The task is waiting for your input.' if self.locale == 'en' else '任务正在等待你的答复。')
+        if self._unknown(recovery):
+            lines.append('An earlier submission outcome needs verification. Saved results are preserved.' if self.locale == 'en'
+                         else '先前的提交结果仍需核实。已保留现有结果。')
         for problem in recovery.get('failures') or []:
             if problem.get('message'):lines.append(problem['message'])
         for question in recovery.get('questions') or []:
@@ -241,15 +274,93 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
         if not lines:lines.append('The task is not verified complete.' if self.locale=='en' else '当前任务尚未验证完成。')
         return {'messages':[message.model_copy(update={'content':'\n'.join(dict.fromkeys(lines))})]}
 
+    def _ready_reply(self, message, report, completed=False, *, pre_completion=False):
+        lines = [delivery_report_text(report, self.locale)]
+        if pre_completion:
+            note = public_diagnostic_text(message.text)
+            if self.emit and note:
+                label = 'Before completion was confirmed (assistant note)' if self.locale == 'en' else '确认完成前的助手说明'
+                for offset in range(0, len(note), 4000):
+                    self.emit({'type': 'status', 'toolName': 'delivery.pre_completion_note',
+                               'text': label + '\n' + note[offset:offset+4000]})
+        else:
+            lines.insert(0, message.text)
+        if completed:
+            lines.append('The goal is marked complete.' if self.locale == 'en' else '目标已标记为完成。')
+        return {'messages': [message.model_copy(update={'content': '\n\n'.join(filter(None, lines))})]}
+
+    def _recovery(self):
+        recovery = self.recovery_context() if self.recovery_context else {}
+        if recovery.get('goalStatus') == 'stopped':
+            raise RunInterrupted('The goal was stopped; existing results are preserved.' if self.locale == 'en'
+                                 else '目标已停止，已保留现有结果。')
+        return recovery
+
+    def _close_ready(self, message, report):
+        open_note = 'The goal remains open.' if self.locale == 'en' else '目标仍未结束。'
+        rejection = None
+        try:
+            # Forced reads may explain a tool rejection, but do not authorise a new write.
+            current = self.context(False)
+            recovery = self._recovery()
+            if not current:
+                return self._facts_reply(message, self.context(self.delivery_scope), recovery, note=open_note)
+            latest = current
+            if latest['status'] != 'ready' or self._waiting(recovery) or self._unknown(recovery) or recovery.get('failures'):
+                return self._facts_reply(message, latest, recovery)
+            if (latest.get('goalId'), latest.get('scopeHash')) != (report.get('goalId'), report.get('scopeHash')):
+                note = ('The delivery scope changed during closure. The goal remains open.' if self.locale == 'en'
+                        else '收尾期间交付范围已变化，目标仍未结束。')
+                return self._facts_reply(message, latest, recovery, note=note)
+            if recovery.get('goalStatus') in self._closed_statuses:
+                return self._ready_reply(message, latest, completed=recovery['goalStatus'] == 'completed', pre_completion=True)
+            if not recovery.get('goalStatus') or recovery.get('goalId') != latest.get('goalId'):
+                return self._facts_reply(message, latest, recovery, note=open_note)
+            saved = self.completion()
+            if isinstance(saved, dict) and saved.get('id') == latest.get('goalId') and saved.get('status') == 'completed':
+                return self._ready_reply(message, latest, completed=True, pre_completion=True)
+        except httpx.HTTPError as exc:
+            rejection = api_error_code(exc) if isinstance(exc, httpx.HTTPStatusError) else None
+            if rejection == 'RUN_CANCELLED':
+                raise RunInterrupted('Run cancelled' if self.locale == 'en' else '本次运行已取消。') from None
+        # A concurrent edit, stop, new run or failed write can invalidate the first read.
+        try:
+            latest = self.context(self.delivery_scope)
+            recovery = self._recovery()
+        except httpx.HTTPError:
+            note = ('The platform could not confirm the current goal status. Saved results are preserved.' if self.locale == 'en'
+                    else '平台暂时无法确认当前目标状态；已保留现有结果。')
+            return self._facts_reply(message, None, {}, note=note)
+        if recovery.get('goalStatus') in self._closed_statuses:
+            note = ('The platform did not confirm this completion update.' if self.locale == 'en'
+                    else '平台未确认本次完成状态更新。')
+        else:
+            note = ('The platform could not save completion. The goal remains open.' if self.locale == 'en'
+                    else '平台未能保存完成状态，目标仍未结束。')
+            if rejection == 'GOAL_NOT_READY' and not self._waiting(recovery):
+                note += (' Check the current plan for outstanding work.' if self.locale == 'en'
+                         else '请查看当前计划中的待处理工作。')
+        return self._facts_reply(message, latest, recovery, note=note)
+
     @hook_config(can_jump_to=['model'])
     def after_model(self, state, runtime):
         message = state['messages'][-1]
         if not isinstance(message, AIMessage) or message.tool_calls or message.invalid_tool_calls:
             return None
+        recovery = self._recovery()
         report = self.context(self.delivery_scope)
-        recovery = self.recovery_context() if self.recovery_context else {}
-        waiting = recovery.get('pending') or recovery.get('waitingUser') or (report or {}).get('status') in {'waiting_run','reviewing'}
-        unclosed = recovery.get('hasExecutionWork') and recovery.get('goalStatus') not in {'completed','deliverable','stopped'}
+        waiting = self._waiting(recovery) or (report or {}).get('status') in {'waiting_run','reviewing'}
+        closed = recovery.get('goalStatus') in self._closed_statuses
+        if report and report['status'] == 'ready':
+            if waiting or self._unknown(recovery) or self.review_only and recovery.get('failures'):
+                return self._facts_reply(message, report, recovery)
+            if self.review_only and recovery.get('goalStatus') and not closed:
+                note = ('This review is complete. The goal remains open.' if self.locale == 'en'
+                        else '本轮审阅已完成，目标仍未结束。')
+                return self._facts_reply(message, report, recovery, note=note)
+            if not self.review_only and not closed and not recovery.get('failures') and self.completion:
+                return self._close_ready(message, report)
+        unclosed = recovery.get('hasRelatedExecutionWork', recovery.get('hasExecutionWork')) and not closed
         unresolved = (report and report['status'] != 'ready') or recovery.get('failures') or unclosed
         if unresolved and not self.review_only and not waiting:
             # A signature counts unchanged terminal attempts, not ordinary SDK
@@ -272,11 +383,11 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                                 if self.locale=='en' else '实际输出已核实且没有剩余工作时，用 update_task_goal 保存完成状态；最终回复本身不会结束目标。否则保留真实的等待或受阻状态。')
                 if self.emit:self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
                 return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
-            return self._facts_reply(message,report,recovery,stopped=True)
+            return self._facts_reply(message,report,recovery,exhausted=True)
         if waiting:return self._facts_reply(message,report,recovery)
         if report:
             if report['status']!='ready':return self._facts_reply(message,report,recovery)
-            return {'messages':[message.model_copy(update={'content':str(message.content)+'\n\n'+delivery_report_text(report,self.locale)})]}
+            return self._ready_reply(message, report, completed=recovery.get('goalStatus') == 'completed')
         if waiting or self.review_only:return self._facts_reply(message,report,recovery)
         return None
 

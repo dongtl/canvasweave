@@ -19,6 +19,7 @@ export const enService:Record<string,string> = {
   "交付输出尚不可用": "The delivery output is not available yet.",
   "节点或上游素材已变化，当前交付不能复用旧结果": "The step or an upstream asset has changed. The previous result cannot be reused for the current delivery.",
   "产物的实际素材输入未覆盖声明的当前源图": "Actual source inputs do not cover the declared current reference images.",
+  "引用覆盖检查需要声明来源交付项（inputItemIds）。如果无需检查来源覆盖，请移除此检查。": "Reference coverage checks need declared source items (inputItemIds). Remove this check if source coverage is not required.",
   "素材与实际输出节点不一致": "The asset does not match its recorded output step.",
   "交付输出数量或唯一性与验收清单不一致": "The output count or uniqueness does not match the acceptance plan.",
   "交付输出素材类型与验收清单不一致": "The output media type does not match the acceptance plan.",

@@ -4,11 +4,12 @@ export {redactDiagnostic} from './activity-redaction.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {goalImageWorkRequired} from './delivery.js';
+import {referenceCoverageDeclarationIssue} from './acceptance.js';
 import {projectGoal,successfulFinalReply} from './conversation-state.js';
 import {nodeResultIsStale} from './workflow-staleness.js';
 import {isExecutionFailure} from './execution-failure.js';
 
-export interface ActivityClosure {closedAt:string;goal:Goal;graph:Workflow;delivery?:DeliveryReport}
+export interface ActivityClosure {closedAt:string;goal:Goal;graph:Workflow;delivery?:DeliveryReport;projectedPlan?:Goal['plan']}
 export interface ActivityData {task:Task;goals:Goal[];currentGoalId?:string;runs:Run[];records:NodeRun[];assets:Asset[];events:ConversationEvent[];workspaceEvents:TaskEvent[];reports:Record<string,DeliveryReport>;closures?:Record<string,ActivityClosure>;captured?:Map<string,Workflow>}
 export const executionEvidenceScope=(run:Pick<Run,'scope'|'nodeId'>)=>createHash('sha256').update('run_nodes\0'+(run.scope??'all')+'\0'+(run.nodeId??'')).digest('hex');
 function associated(data:ActivityData,run:Run,goal?:Goal,root?:Run):boolean {
@@ -33,20 +34,24 @@ function assetIds(value:unknown):string[] {
   const data=value as Record<string,unknown>;
   return [...(typeof data.assetId==='string'?[data.assetId]:[]),...Object.values(data).flatMap(v=>typeof v==='object'?assetIds(v):[])];
 }
-function eventIssues(data:ActivityData,runs:Run[]):ActivityIssue[] {
-  const runIds=new Set(runs.map(r=>r.id));const events=data.events.filter(e=>runIds.has(e.runId));
+export function projectToolIssues(events:ConversationEvent[],runs:Run[]):ActivityIssue[] {
+  const runIds=new Set(runs.map(r=>r.id));const relevant=events.filter(e=>runIds.has(e.runId));
   const failures=new Map<string,ConversationEvent>();
-  for(const e of events.filter(e=>e.type==='tool.failed')) {
+  for(const e of relevant.filter(e=>e.type==='tool.failed')) {
     const key=e.toolCallId?`tool:${e.runId}:${e.toolCallId}`:e.id;const previous=failures.get(key);
     if(!previous||e.problem)failures.set(key,e);
   }
-  const issues:ActivityIssue[]=[...failures].map(([id,e])=>{
-    const resolution=e.problem?.submission==='not_sent'&&events.find(next=>next.type==='tool.completed'&&next.toolName==='run_nodes'&&next.runId===e.runId&&next.sequence>e.sequence&&e.toolCallId&&next.resolutionScope===e.problem?.scope&&next.resolvesToolCallIds?.includes(e.toolCallId));
+  return [...failures].map(([id,e])=>{
+    const resolution=e.problem?.submission==='not_sent'&&relevant.find(next=>next.type==='tool.completed'&&next.toolName==='run_nodes'&&next.runId===e.runId&&next.sequence>e.sequence&&e.toolCallId&&next.resolutionScope===e.problem?.scope&&next.resolvesToolCallIds?.includes(e.toolCallId));
     const known=!!e.problem&&e.problem.code!=='TOOL_FAILED';
     return {id,code:e.problem?.code??'HISTORICAL_REASON_MISSING',message:redactDiagnostic(e.problem?.message??'该历史工具记录未保存具体失败原因，无法确认当时的处理经过。'),
       state:resolution?'resolved':known?'open':'unconfirmed',submission:e.problem?.submission??'unknown',phase:e.problem?.submission==='not_sent'?'preflight':'execution',runId:e.runId,toolCallId:e.toolCallId,createdAt:e.createdAt,
-      ...(resolution?{resolution:'后续同范围的提交已通过执行前校验，原记录保留。'}:{}),needsUserAction:known&&!resolution};
+      ...(resolution?{resolution:'后续同范围的提交已通过执行前校验，原记录保留。'}:{}),
+      ...(e.problem?.details?{details:e.problem.details}:{}),needsUserAction:known&&!resolution};
   });
+}
+function eventIssues(data:ActivityData,runs:Run[]):ActivityIssue[] {
+  const issues=projectToolIssues(data.events,runs);
   for(const run of runs.filter(r=>r.status==='unknown'||r.status==='failed')) {
     const failed=data.records.filter(n=>n.runId===run.id&&['failed','unknown'].includes(n.status));
     const records=failed.length?failed:[undefined];
@@ -155,12 +160,38 @@ function activityStatus(goal:Goal|undefined,runs:Run[],report:DeliveryReport|und
   if(issues.some(i=>i.needsUserAction))return 'needs_input';
   return 'needs_plan';
 }
+
+function frozenDelivery(closure:ActivityClosure) {
+  const report=closure.delivery;
+  if(!report)return;
+  const invalid=new Map<string,string>();
+  for(const item of closure.goal.acceptance?.items??[]) {
+    const issue=referenceCoverageDeclarationIssue(item);
+    if(issue)invalid.set(item.id,issue);
+  }
+  if(!invalid.size)return report;
+  const code='REFERENCE_COVERAGE_SOURCES_REQUIRED';
+  const issues=[...report.issues];
+  for(const [itemId,message] of invalid)if(!issues.some(issue=>issue.code===code&&issue.itemId===itemId))
+    issues.push({code,itemId,message});
+  const items=report.items.map(item=>{
+    const issue=invalid.get(item.id);
+    if(!issue)return item;
+    return {...item,status:'needs_plan' as const,findings:[...new Set([...item.findings,issue])],checks:item.checks.map(check=>{
+      if(check.kind!=='structural'||check.rule!=='reference_coverage')return check;
+      return {...check,verdict:item.outputs.length?'failed' as const:'not_checked' as const,findings:[...new Set([...check.findings,issue])]};
+    })};
+  });
+  return {...report,issues,items,status:'needs_plan' as const};
+}
+
 export function projectActivity(data:ActivityData,goal?:Goal,legacyRun?:Run):ActivityDetail {
   const closure=goal?data.closures?.[goal.id]:undefined;
   goal=closure?.goal??goal;
-  if(goal)goal=projectGoal(goal,{...data.task,graph:closure?.graph??data.task.graph},data.runs,data.captured??new Map(),data.records);
+  if(goal)goal=closure?.projectedPlan?{...goal,plan:closure.projectedPlan}:projectGoal(goal,{...data.task,graph:closure?.graph??data.task.graph},
+    data.runs,data.captured??new Map(),closure?data.records.map(({stale,...record})=>record):data.records);
   const runs=data.runs.filter(r=>associated(data,r,goal,legacyRun));
-  const report=closure?.delivery??(goal?data.reports[goal.id]:undefined);
+  const report=(closure&&frozenDelivery(closure))??(goal?data.reports[goal.id]:undefined);
   const issues=eventIssues(data,runs);
   const requiresDelivery=!!goal&&(!!goal.acceptance||report?.acceptanceRevision!=null||goalImageWorkRequired(data.task,goal,data.goals,data.runs,data.captured??new Map(),data.workspaceEvents)||data.records.some(n=>runs.some(r=>r.id===n.runId)&&n.nodeType.startsWith('image.')));
   for(const issue of requiresDelivery?report?.issues??[]:[]) {

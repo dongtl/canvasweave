@@ -131,9 +131,10 @@ export async function createApp(config: AppConfig = {}) {
   };
   app.setErrorHandler((error, req, reply) => {
     const status=error instanceof ApiError?error.status:(error as {statusCode?:number}).statusCode??500;
-    const send=(status:number,code:string,message:string)=>reply.status(status).send({error:{code,message:englishErrors(req.headers['accept-language'])?englishErrorMessage(code,status):message}});
+    const send=(status:number,code:string,message:string,details?:ApiError['details'])=>reply.status(status).send({error:{code,
+      message:englishErrors(req.headers['accept-language'])?englishErrorMessage(code,status):message,...(details?{details}:{})}});
     if(status>=500) logger.error('http.failed','请求处理异常',{...requestFields(req),error});
-    if (error instanceof ApiError) return send(error.status,error.code,error.message);
+    if (error instanceof ApiError) return send(error.status,error.code,error.message,error.details);
     if ((error as any).code === 'FST_ERR_CTP_BODY_TOO_LARGE') return send(413,'REQUEST_BODY_TOO_LARGE','单次 JSON 请求超过 1 MiB 传输大小限制，未保存或截断内容。该限制不是模型上下文窗口；较大资料请通过文件上传。');
     if ((error as any).statusCode === 413 || String((error as any).code).includes('FST_REQ_FILE_TOO_LARGE')) return send(413,'FILE_TOO_LARGE','Upload limit exceeded');
     if (typeof (error as any).statusCode === 'number' && (error as any).statusCode >= 400 && (error as any).statusCode < 500) return send((error as any).statusCode,'INVALID_REQUEST','Invalid request');

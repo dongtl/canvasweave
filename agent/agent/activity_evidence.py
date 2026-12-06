@@ -17,6 +17,9 @@ _PREFLIGHT = {
     'PRESERVE_WITHOUT_REFERENCE': '保留原图细节需要明确引用，本次未提交执行。',
     'WORKFLOW_NOT_EXECUTABLE': '画布尚不满足执行条件，本次未提交执行。',
     'NODE_NOT_FOUND': '执行节点已变化，本次未提交执行。',
+    'MODEL_SNAPSHOT_REQUIRED': '原运行缺少模型选择记录，本次未提交执行。',
+    'TASK_NOT_FOUND': '项目不可用，本次未提交执行。',
+    'INVALID_REVISION': '项目版本无效，本次未提交执行。',
     'TOOL_CALL_ID_MISSING': '工具调用身份缺失，本次未提交执行。',
 }
 
@@ -30,12 +33,24 @@ class ToolEvidenceTracker:
         args = call.get('args') or {}
         if not isinstance(args, dict):
             args = {}
-        key = 'run_nodes\0' + str(args.get('scope', 'all')) + '\0' + str(args.get('node_id') or '')
+        key = call['name'] + '\0' + str(args.get('scope', 'all')) + '\0' + str(args.get('node_id') or '')
         scope = hashlib.sha256(key.encode('utf-8')).hexdigest()
         self.calls[call['id']] = (call['name'], scope)
 
     def failed(self, call_id, name, text, receipt=None):
         scope = self.calls.get(call_id, ('', '0' * 64))[1]
+        problem = receipt.get('problem') if isinstance(receipt, dict) else None
+        if (isinstance(problem, dict) and isinstance(problem.get('code'), str)
+                and re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', problem['code'])
+                and isinstance(problem.get('message'), str) and problem['message'].strip()
+                and problem.get('submission') in ('not_sent', 'unknown')):
+            if name == 'run_nodes' and problem['submission'] == 'not_sent' and call_id:
+                self.pending.setdefault(scope, []).append(call_id)
+            result = {'code': problem['code'], 'message': problem['message'][:1000],
+                      'submission': problem['submission'], 'scope': scope}
+            if name == 'update_task_goal' and problem['code'] == 'DELIVERY_SCOPE_CHANGED' and isinstance(problem.get('details'), dict):
+                result['details'] = problem['details']
+            return result
         failures=receipt.get('failures') if isinstance(receipt,dict) else None
         if isinstance(failures,list) and failures and all(isinstance(row,dict) and row.get('schemaVersion')==1 and
                 re.fullmatch(r'[A-Z][A-Z0-9_]{0,127}',str(row.get('code',''))) for row in failures):

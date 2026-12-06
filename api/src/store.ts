@@ -7,10 +7,10 @@ import { isDeepStrictEqual } from 'node:util';
 import {canvasAuthority,executeCanvasCommand,hasUnresolvedCanvasEdit,unresolvedEditMessage,type CanvasCommand} from './canvas-store.js';
 import {imageAsset,withSelection} from './canvas-images.js';
 import {pinnedAncestors,updatePlan} from './canvas-updates.js';
-import {loadNodeRecords,readCanvas} from './node-records.js';
+import {loadNodeRecords,loadRunEvidence,readCanvas} from './node-records.js';
 import {workflowArrayIndex} from './contracts.js';
 import type { Asset, AssetRef, ChatRequest, Goal, GoalQuestion, ConversationEvent, Locale, NodeRun, Run, Task, WorkflowResource, ExecuteRequest, StartDeliverySession, RecordDeliveryObservation, RecordDeliveryReview } from './contracts.js';
-import type {ExecutionFailure} from './contracts.js';
+import type {DeliveryScopeChangedDetails,ExecutionFailure} from './contracts.js';
 import {executionNodeIds,resolveChatRefs, resolveCanvasChatRefs,normalizeGoalPlan,projectGoal,linkExecution,assertGoalComplete,successfulFinalReply} from './conversation-state.js';
 import { ApiError, applyOperations, object, uuid, now, validateAssetValues, validateMaterialRefs, type ConversationEventInput } from './domain.js';
 import { nodeResultIsStale } from './workflow-staleness.js';
@@ -24,7 +24,7 @@ import {assetIds,admitImageExecution, applyAcceptance, deliveryRecords} from './
 import {deriveDeliveryReport, executionImageNodeIds, goalImageWorkRequired, isImageNode, type DeliveryData} from './delivery.js';
 import {claimDeliverySession, closeDeliveryOwner, deliveryHistory, saveDeliveryObservation, saveDeliveryReview, sessionView} from './delivery-store.js';
 import {listActivities,activityDetail,activityDiagnostics,type ActivityQuery} from './activity-store.js';
-import {executionEvidenceScope} from './activity.js';
+import {executionEvidenceScope,projectToolIssues} from './activity.js';
 import {normalizeLocale} from './locale.js';
 import {ModelService,requiredModelPurposes,localModelSnapshot} from './models.js';
 import type {ModelCheck,ModelCheckRequest} from './contracts.js';
@@ -104,10 +104,25 @@ export class Store {
   }
   async canvasContext(taskId:string,query:CanvasContextQuery){
     return this.db.transaction(async db=>{
-      const task=await this.readTask(db,taskId),runs=await this.runsFor(db,taskId);
-      const state=await readCanvas(db,task,runs),workspace=await readWorkspace(db,taskId);
-      return canvasContext(task,state,workspace,query);
+      const task=await this.readTask(db,taskId),workspace=await readWorkspace(db,taskId);
+      const {runs,captured}=await loadRunEvidence(db,taskId);
+      await this.markUnconfirmedDispatch(db,taskId,runs);
+      for(const run of runs)if(run.operation==='execute'&&run.imageNodeIds===undefined&&captured.has(run.id))
+        run.imageNodeIds=executionImageNodeIds(captured.get(run.id)!,run);
+      const state=await readCanvas(db,task,runs,{captured,workspace});
+      const goal=workspace.goal&&projectGoal(workspace.goal,task,runs,captured,state.records);
+      const diagnostics=goal&&!['completed','stopped'].includes(goal.status)?await this.goalToolIssues(db,taskId,goal,runs):[];
+      return canvasContext(task,state,{...workspace,goal},query,diagnostics);
     });
+  }
+  private async goalToolIssues(db:Db,taskId:string,goal:Goal,runs:Run[]) {
+    const rows=await db.many(`SELECT e.body FROM ${db.table('media_workflow_conversation_events')} e
+      JOIN ${db.table('media_workflow_runs')} r ON r.id=e.run_id
+      WHERE e.task_id=? AND json_extract(r.body,'$.goalId')=? AND
+        ((e.type='tool.failed' AND json_type(e.body,'$.problem')='object') OR
+          (e.type='tool.completed' AND json_type(e.body,'$.resolvesToolCallIds')='array')) ORDER BY e.sequence`,[taskId,goal.id]);
+    return projectToolIssues(rows.map(row=>JSON.parse(row.body) as ConversationEvent),runs.filter(run=>run.goalId===goal.id))
+      .filter(issue=>issue.state==='open');
   }
   async canvasChanges(taskId:string,query:CanvasChangesQuery){
     return this.db.transaction(async db=>{await this.readTask(db,taskId);return canvasChanges(await readWorkspace(db,taskId),query,query.nodeId?new Set([query.nodeId]):undefined);});
@@ -150,12 +165,6 @@ export class Store {
       });
     });
   }
-  private async goalView(db:Db,task:Task,goal:Goal):Promise<Goal> {
-    const rows=await db.many(`SELECT body,input_snapshot FROM ${db.table('media_workflow_runs')} WHERE task_id=? ORDER BY created_at,rowid`,[task.id]);
-    const runs=rows.map(row=>JSON.parse(row.body) as Run);
-    const captured=new Map(rows.map(row=>[JSON.parse(row.body).id,JSON.parse(row.input_snapshot).task.graph]));
-    return projectGoal(goal,task,runs,captured,await this.nodeRunsFor(db,task));
-  }
   async workspace(taskId:string) {
     return this.db.transaction(async db=>{
       const task=await this.lockedTask(db,taskId);
@@ -166,13 +175,19 @@ export class Store {
       return {...visible,goal:projectGoal(visible.goal,task,data.runs,data.captured,data.records),delivery:deriveDeliveryReport(data)};
     });
   }
-  private async loadDeliveryData(db:Db,task:Task,workspace:Workspace,goal:Goal):Promise<DeliveryData&{captured:Map<string,Task['graph']>}> {
-    const rows=await db.many(`SELECT body,status,input_snapshot FROM ${db.table('media_workflow_runs')} WHERE task_id=? ORDER BY created_at,rowid`,[task.id]);
-    const runs:Run[]=rows.map(row=>({...JSON.parse(row.body),status:row.status}));
-    const captured=new Map(rows.map((row,index)=>[runs[index].id,(JSON.parse(row.input_snapshot) as ExecuteRequest).task.graph]));
+  private async loadGoalEvidence(db:Db,task:Task,workspace:Workspace) {
+    const {runs,captured}=await loadRunEvidence(db,task.id);
+    return {runs,captured,records:await loadNodeRecords(db,task,runs,{captured,workspace})};
+  }
+  private deliveryData(task:Task,workspace:Workspace,goal:Goal,evidence:Awaited<ReturnType<Store['loadGoalEvidence']>>,assets:Asset[]) {
+    const {runs,captured}=evidence;
     const imageRequired=goalImageWorkRequired(task,goal,workspace.goals,runs,captured,workspace.events);
-    return {task,goal,goals:workspace.goals,runs,captured,imageRequired,semanticRevision:workspace.semanticRevision,sessions:(workspace.deliverySessions??[]).map(sessionView),
-      assets:goal.acceptance?await this.assetsFor(db,task.id):[],records:goal.acceptance?await this.nodeRunsFor(db,task):[]};
+    return {task,goal,goals:workspace.goals,...evidence,imageRequired,semanticRevision:workspace.semanticRevision,
+      sessions:(workspace.deliverySessions??[]).map(sessionView),assets};
+  }
+  private async loadDeliveryData(db:Db,task:Task,workspace:Workspace,goal:Goal) {
+    const evidence=await this.loadGoalEvidence(db,task,workspace);
+    return this.deliveryData(task,workspace,goal,evidence,goal.acceptance?await this.assetsFor(db,task.id):[]);
   }
   async deliveryReport(taskId:string,goalId?:string) {
     return this.db.transaction(async db=>{
@@ -201,39 +216,65 @@ export class Store {
   }
   async workspaceEdit<T>(taskId:string,edit:(w:Workspace,task:Task,db:Db)=>Promise<T>):Promise<T>{return this.db.transaction(async db=>{const task=await this.lockedTask(db,taskId);const w=await readWorkspace(db,taskId);const result=await edit(w,task,db);await writeWorkspace(db,taskId,w);return result;});}
   async updateGoal(taskId:string,input:Record<string,any>){return this.workspaceEdit(taskId,async(w,task,db)=>{
-    const row=await db.one(`SELECT body,status FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[input.parentRunId,taskId]);
-    if(!row)throw new ApiError(404,'RUN_NOT_FOUND','Parent run does not exist');
-    const run:Run={...JSON.parse(row.body),status:row.status};assertRunAuthority(w,run);
+    const evidence=await this.loadGoalEvidence(db,task,w);
+    const {runs,captured,records}=evidence,run=runs.find(candidate=>candidate.id===input.parentRunId);
+    if(!run)throw new ApiError(404,'RUN_NOT_FOUND','Parent run does not exist');
+    const updatesScope=['requirement','plan','constraints','acceptance','continuedFromGoalId'].some(key=>input[key]!==undefined);
+    const replay=input.status==='completed'&&!updatesScope&&w.goal?.status==='completed'&&w.events.some(entry=>
+      entry.type==='goal.updated'&&entry.goalId===w.goal?.id&&entry.runId===run.id&&object(entry.data)&&entry.data.status==='completed');
+    assertRunAuthority(w,run,replay);
     const goal=w.goal!;
     const reviewOnly=!!run.deliveryReview||(w.deliverySessions??[]).some(session=>session.ownerRunId===run.id&&session.requestKey.startsWith('user-review:'));
-    if(reviewOnly&&(['requirement','plan','constraints','acceptance','continuedFromGoalId'].some(key=>input[key]!==undefined)||
+    if(reviewOnly&&(updatesScope||
       input.status!==undefined&&!['waiting_user','completed','deliverable'].includes(input.status)))
       throw new ApiError(409,'DELIVERY_REVIEW_ONLY','本轮仅审阅已有成果，不能修改目标、计划、约束或验收标准');
-    const rows=await db.many(`SELECT body,status FROM ${db.table('media_workflow_runs')} WHERE task_id=? ORDER BY created_at,rowid`,[taskId]);
-    const runs:Run[]=rows.map(row=>({...JSON.parse(row.body),status:row.status}));
     if(input.requirement!==undefined && input.requirement!==goal.requirement)
       throw new ApiError(409,'GOAL_REQUIREMENT_IMMUTABLE','目标原始用户要求不可改写');
+    const completing=input.status==='completed'||input.status==='deliverable';
+    const assets=completing&&(goal.acceptance||input.acceptance!==undefined)?await this.assetsFor(db,task.id):[];
+    const current=completing&&(input.plan!==undefined||input.acceptance!==undefined)
+      ?this.deliveryData(task,w,{...goal},evidence,assets):undefined;
     applyAcceptance(w,task,runs,run,input.acceptance,input.continuedFromGoalId);
     if(input.plan!==undefined) {
       const plan=normalizeGoalPlan(input.plan,task.graph,runs,goal.id);
       this.recordPlannedImages(w,task,run,task.graph.nodes.filter(node=>isImageNode(node)&&plan.some(step=>step.nodeIds.includes(node.id))).map(node=>node.id));
       // Planning text cannot remove the ledger of executions already admitted.
-      const linked=normalizeGoalPlan(goal.plan).filter(step=>step.runIds.length && !plan.some(next=>next.id===step.id));
-      goal.plan=[...plan.map(step=>{const old=normalizeGoalPlan(goal.plan).find(item=>item.id===step.id);return {...step,runIds:[...new Set([...(old?.runIds??[]),...step.runIds])]};}),...linked];
+      const previous=normalizeGoalPlan(goal.plan);
+      const linked=previous.filter(step=>step.runIds.length && !plan.some(next=>next.id===step.id));
+      goal.plan=[...plan.map(step=>{const old=previous.find(item=>item.id===step.id);return {...step,runIds:[...new Set([...(old?.runIds??[]),...step.runIds])]};}),...linked];
     }
-    if(input.status==='completed'||input.status==='deliverable') {
+    const projected=projectGoal(goal,task,runs,captured,records);
+    if(completing) {
       if(run.operation==='delegate') throw new ApiError(409,'GOAL_AUTHORITY_REQUIRED','专家不能直接完成主目标');
+      if(runs.some(candidate=>candidate.goalId===goal.id&&candidate.status==='unknown'))
+        throw new ApiError(409,'GOAL_NOT_READY','目标仍有运行结果尚未核实，请先查看当前活动');
       if(runs.some(candidate=>candidate.goalId===goal.id&&candidate.id!==run.id&&['queued','running'].includes(candidate.status)))
         throw new ApiError(409,'GOAL_NOT_READY','目标仍有对话、结果跟进或执行正在排队；请先结束本轮，等待后续处理完成');
-      const data=await this.loadDeliveryData(db,task,w,goal);
-      assertGoalComplete(projectGoal(goal,task,runs,data.captured,data.records),runs,w.agentTasks);
-      if((goal.acceptance||data.imageRequired) &&
-        (run.status!=='running'||!['chat','resume'].includes(run.operation)||deriveDeliveryReport(data).status!=='ready'))
-        throw new ApiError(409,'DELIVERY_NOT_READY','当前交付尚未通过 API 验收，请读取交付检查报告');
+      const data=this.deliveryData(task,w,goal,evidence,assets);
+      if(goal.acceptance||data.imageRequired) {
+        if((run.status!=='running'&&!(replay&&run.status==='succeeded'))||!['chat','resume'].includes(run.operation))
+          throw new ApiError(409,'DELIVERY_NOT_READY','当前交付尚未通过 API 验收，请读取交付检查报告');
+        const requested=deriveDeliveryReport(data);
+        if(requested.status!=='ready'&&current) {
+          const saved=deriveDeliveryReport(current);
+          if(saved.status==='ready'&&saved.scopeHash!==requested.scopeHash) {
+            assertGoalComplete(projectGoal(current.goal,task,runs,captured,records),runs,w.agentTasks);
+            const details:DeliveryScopeChangedDetails={submission:'not_sent',currentStatus:saved.status,requestedStatus:requested.status,
+              currentScopeHash:saved.scopeHash,requestedScopeHash:requested.scopeHash,
+              changedFields:(['plan','acceptance'] as const).filter(field=>!isDeepStrictEqual(current.goal[field],goal[field])),
+              nextAction:'retry_status_only_or_review_changed_scope'};
+            throw new ApiError(409,'DELIVERY_SCOPE_CHANGED','本次请求改变了已审阅的交付范围。请仅提交完成状态，或先检查变更后的范围。',details);
+          }
+        }
+        assertGoalComplete(projected,runs,w.agentTasks);
+        if(requested.status!=='ready')
+          throw new ApiError(409,'DELIVERY_NOT_READY','当前交付尚未通过 API 验收，请读取交付检查报告');
+      } else assertGoalComplete(projected,runs,w.agentTasks);
     }
+    if(replay)return projected;
     for(const key of ['status','constraints'] as const)if(input[key]!==undefined)(goal as any)[key]=input[key];
     goal.updatedAt=now();event(w,taskId,'goal.updated',goal,{goalId:goal.id,runId:run.id});
-    return this.goalView(db,task,goal);
+    return {...goal,plan:projected.plan};
   });}
   async askQuestion(taskId:string,input:{id:string;parentRunId:string;text:string;options:string[];nodeIds:string[]}) {
     return this.workspaceEdit(taskId,async(w,task,db)=>{
@@ -393,11 +434,12 @@ export class Store {
   }
   private async closeActivityGoal(db:Db,task:Task,w:Workspace):Promise<boolean> {
     const goal=w.goal;
-    if(!goal||w.activityClosures?.[goal.id])return false;
+    if(!goal||goal.status==='waiting_user'||w.activityClosures?.[goal.id])return false;
     const data=await this.loadDeliveryData(db,task,w,goal);
     const own=data.runs.filter(r=>r.goalId===goal.id);
     if(!own.length||(goal.status!=='stopped'&&own.some(r=>['queued','running'].includes(r.status))))return false;
     const report=deriveDeliveryReport(data);
+    const projected=projectGoal(goal,task,data.runs,data.captured,data.records);
     if(goal.status!=='stopped') {
       if(own.some(r=>r.status==='unknown'))return false;
       const requiresDelivery=!!(goal.acceptance||data.imageRequired);
@@ -405,12 +447,12 @@ export class Store {
       if(!requiresDelivery&&!successfulFinalReply(goal,data.runs)) {
         goal.status='working';goal.updatedAt=now();return true;
       }
-      try{assertGoalComplete(projectGoal(goal,task,data.runs,data.captured,data.records),data.runs,w.agentTasks);}
+      try{assertGoalComplete(projected,data.runs,w.agentTasks);}
       catch(error){if(error instanceof ApiError&&error.code==='GOAL_NOT_READY')return false;throw error;}
       goal.status='completed';goal.updatedAt=now();
     }
     const closedAt=now();w.activityClosures??={};
-    w.activityClosures[goal.id]=structuredClone({closedAt,goal,graph:task.graph,delivery:report});
+    w.activityClosures[goal.id]=structuredClone({closedAt,goal,graph:task.graph,delivery:report,projectedPlan:projected.plan});
     event(w,task.id,'goal.closed',{status:goal.status,closedAt,scopeHash:report.scopeHash},{goalId:goal.id});
     return true;
   }
@@ -631,14 +673,20 @@ export class Store {
         THEN json_extract(input_snapshot,'$.task.graph') END AS captured_graph
       FROM ${db.table('media_workflow_runs')}
       WHERE task_id=? AND task_id IN (${this.activeTaskIds(db)}) ORDER BY created_at,id`,[taskId]);
-    const unidentified=new Set((await this.unconfirmedDispatchRuns(db,taskId)).map(row=>String(row.id)));
-    return rows.map(row=>{
+    const runs=rows.map(row=>{
       const run:Run={...JSON.parse(row.body),status:row.status};
       // Existing rows already have an immutable graph in the input snapshot.
       if(row.captured_graph) run.imageNodeIds=executionImageNodeIds(JSON.parse(row.captured_graph),run);
-      if(run.status==='unknown'&&executionOperation(run.operation))run.dispatchUnconfirmed=unidentified.has(run.id);
       return run;
     });
+    await this.markUnconfirmedDispatch(db,taskId,runs);
+    return runs;
+  }
+  private async markUnconfirmedDispatch(db:Db,taskId:string,runs:Run[]) {
+    const pending=runs.filter(run=>run.status==='unknown'&&executionOperation(run.operation));
+    if(!pending.length)return;
+    const unidentified=new Set((await this.unconfirmedDispatchRuns(db,taskId)).map(row=>String(row.id)));
+    for(const run of pending)run.dispatchUnconfirmed=unidentified.has(run.id);
   }
   async getRun(id: string): Promise<Run | undefined> {
     const row=await this.db.one(`SELECT body,status FROM ${this.db.table('media_workflow_runs')} WHERE id=? AND task_id IN (${this.activeTaskIds()})`,[id]);

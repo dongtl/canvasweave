@@ -104,29 +104,68 @@ export function projectGoal(goal: Goal, task: Task, runs: Run[], captured: Map<s
   // Legacy plans remain readable; all newly submitted plans use the normalized form.
   let steps: GoalStep[];
   try { steps = normalizeGoalPlan(goal.plan); } catch { return goal; }
-  steps=steps.map(step=>{
-    if(step.runIds.length||!step.nodeIds.length)return step;
-    const proved=step.nodeIds.map(nodeId=>{
-      const latest=records.filter(n=>n.nodeId===nodeId&&runs.some(r=>r.id===n.runId&&r.goalId===goal.id)).sort((a,b)=>a.startedAt.localeCompare(b.startedAt)).at(-1);
-      const run=latest&&runs.find(r=>r.id===latest.runId);const graph=run&&captured.get(run.id);
-      return latest?.status==='succeeded'&&run?.status==='succeeded'&&graph&&!nodeResultIsStale(graph,task.graph,nodeId)?run.id:undefined;
-    });
-    return proved.every((id):id is string=>!!id)?{...step,runIds:[...new Set(proved)]}:step;
-  });
+  const ownedRuns=new Map(runs.filter(run=>run.goalId===goal.id).map(run=>[run.id,run]));
+  const byRun=new Map<string,Map<string,NodeRun>>(), latestByNode=new Map<string,NodeRun>();
+  for(const record of [...records].sort((a,b)=>a.startedAt.localeCompare(b.startedAt))){
+    if(!ownedRuns.has(record.runId))continue;
+    const nodes=byRun.get(record.runId)??new Map<string,NodeRun>();
+    nodes.set(record.nodeId,record);byRun.set(record.runId,nodes);
+    latestByNode.set(record.nodeId,record);
+  }
   return {...goal,plan:steps.map(step => {
-    if (!step.runIds.length) return step;
-    const records = runs.filter(run=>step.runIds.includes(run.id)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
-    const latest = records.at(-1);
+    const linkedByPlan=step.runIds.length>0;
+    if(!step.runIds.length && step.nodeIds.length){
+      const inferred=step.nodeIds.flatMap(id=>{const record=latestByNode.get(id);return record?[record.runId]:[];});
+      step={...step,runIds:[...new Set(inferred)]};
+      if(!step.runIds.length)return {...step,status:'planned'};
+    }
+    if(!step.runIds.length)return step;
+    const linked = [...ownedRuns.values()].filter(run=>step.runIds.includes(run.id)).sort((a,b)=>a.createdAt.localeCompare(b.createdAt));
+    const latest = linked.at(-1);
     if (!latest) return {...step,status:'needs_adjustment',reason:'执行记录不可用'};
-    const pending = records.find(run=>run.status==='queued'||run.status==='running');
-    const unknown = records.find(run=>run.status==='unknown');
+    const pending = linked.find(run=>run.status==='queued'||run.status==='running');
+    const unknown = linked.find(run=>run.status==='unknown');
     if (unknown) return {...step,status:'unknown',reason:'已有执行结果尚未确认'};
     if (pending) return {...step,status:'running',reason:pending.status==='queued'?'等待执行':'正在执行'};
-    const snapshot = captured.get(latest.id);
-    const targets=snapshot?executionNodeIds(latest,snapshot):latest.nodeId?[latest.nodeId]:[];
-    if (latest.status==='succeeded' && snapshot && [...new Set([...step.nodeIds,...targets])].some(id=>nodeResultIsStale(snapshot,task.graph,id)))
-      return {...step,status:'needs_adjustment',reason:'节点或上游输入已修改，旧结果仍保留'};
-    return {...step,status:latest.status,reason:latest.error};
+    type Outcome=Pick<GoalStep,'status'|'reason'>;
+    const outcomes=new Map<string,{startedAt:string;result:Outcome}>();
+    for(const run of linked){
+      const graph=captured.get(run.id), nodes=byRun.get(run.id);
+      const targets=run.operation==='execute'&&graph?executionNodeIds(run,graph):run.targetNodeIds??(run.nodeId?[run.nodeId]:[]);
+      const hasNodeFailure=nodes&&[...nodes.values()].some(record=>record.status!=='succeeded');
+      const completedScope=linkedByPlan && run.status==='succeeded' && targets.length>1 &&
+        targets.every(id=>step.nodeIds.includes(id)) && targets.some(id=>nodes?.get(id)?.status==='succeeded');
+      for(const id of new Set([...targets,...(nodes?.keys()??[])])){
+        const record=nodes?.get(id);
+        const startedAt=record?.startedAt??run.createdAt;
+        const previous=outcomes.get(id);
+        if(previous && previous.startedAt>startedAt)continue;
+        let status:GoalStep['status']=record?.status==='skipped'?'planned':record?.status??'planned';
+        let reason=record?.error;
+        if(run.status==='failed'||run.status==='interrupted'){
+          if(!record||!hasNodeFailure||record.status==='skipped'){status=run.status;reason=run.error;}
+        }else if(record?.status==='skipped' && completedScope && targets.includes(id)){
+          // A successful workflow records unselected conditional branches as skipped.
+          // This completes the workflow step, without producing an individual skipped output.
+          status='succeeded';
+        }else if(!nodes && run.status==='succeeded' && graph){
+          // Older executions only stored a run result. Its captured scope bounds what it proves.
+          status='succeeded';
+        }
+        if(status==='succeeded' && (record?.stale??(!graph||nodeResultIsStale(graph,task.graph,id)))){
+          status='needs_adjustment';reason='节点或上游输入已修改，旧结果仍保留';
+        }
+        outcomes.set(id,{startedAt,result:{status,reason}});
+      }
+    }
+    const required=step.nodeIds.length?step.nodeIds:[...outcomes.keys()];
+    if(!required.length)return {...step,status:latest.status,reason:latest.error};
+    const results=required.map(id=>outcomes.get(id)?.result??{status:'planned' as const});
+    for(const status of ['unknown','running','failed','interrupted','needs_adjustment','planned'] as const){
+      const blocker=results.find(result=>result.status===status);
+      if(blocker)return {...step,...blocker};
+    }
+    return {...step,status:'succeeded'};
   })};
 }
 

@@ -32,7 +32,7 @@ _urls = re.compile(r'https?://[^\s]+')
 _relative_query = re.compile(r'(?<![A-Za-z0-9])(/[A-Za-z0-9_./%-]+\?)[^\s"\'<>]+')
 
 
-def redact(value):
+def _redact_text(value):
     text = str(value)
     redactor = _model_redactor
     if redactor is not None:
@@ -44,7 +44,16 @@ def redact(value):
     text = _urls.sub(lambda m: m.group(0).split('?', 1)[0] + '?[REDACTED]'
                      if '?' in m.group(0) else m.group(0), text)
     text = _relative_query.sub(lambda m: m.group(1) + '[REDACTED]', text)
-    return text[:4000]
+    return text
+
+
+def redact(value):
+    return _redact_text(value)[:4000]
+
+
+def public_diagnostic_text(text):
+    safe = re.sub(r'(?i)\bBearer\s+[^\s,;]+|data:[^,\s]+;base64,[A-Za-z0-9+/=\r\n]+', '[REDACTED]', text)
+    return _redact_text(safe).strip()
 
 
 def safe_error(exc: BaseException):

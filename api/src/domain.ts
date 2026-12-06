@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Asset, ConversationEvent, GraphOperation, InputValue, Message, NodeRun, ResultRef, Task, Workflow, WorkflowNode } from './contracts.js';
+import type { Asset, ConversationEvent, DeliveryScopeChangedDetails, GraphOperation, InputValue, Message, NodeRun, ResultRef, Task, Workflow, WorkflowNode } from './contracts.js';
 import {redactDiagnostic} from './activity-redaction.js';
 import {canvasNodeSize, findNodePosition, layoutSources} from './canvas-layout.js';
 import {isExecutionFailure} from './execution-failure.js';
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string) { super(message); }
+  constructor(public status: number, public code: string, message: string, public details?:DeliveryScopeChangedDetails) { super(message); }
 }
 export const now = () => new Date().toISOString();
 export const uuid = () => randomUUID();
@@ -337,6 +337,26 @@ function validateModelObservation(raw:unknown):NonNullable<ConversationEvent['mo
   }
   return structuredClone(raw) as unknown as NonNullable<ConversationEvent['modelObservation']>;
 }
+const executePreflight=new Set(['ACCEPTANCE_REQUIRED','ACCEPTANCE_BINDING_REQUIRED','INVALID_ACCEPTANCE_BINDING','ACCEPTANCE_REVISION_CONFLICT',
+  'REVISION_CONFLICT','DELIVERY_REQUIREMENTS_CHANGED','DELIVERY_NOT_READY','GOAL_STOPPED','RUN_CANCELLED','DOCUMENT_TEXT_AS_IMAGE_PROMPT',
+  'PRESERVE_WITHOUT_REFERENCE','WORKFLOW_NOT_EXECUTABLE','NODE_NOT_FOUND','TOOL_CALL_ID_MISSING','INPUT_VALIDATION_FAILED',
+  'EXECUTION_DEPENDENCY_UNAVAILABLE','EXECUTION_PRECHECK_FAILED','PLAN_STEP_NOT_FOUND','INVALID_RUN','RUN_NOT_FOUND','RUN_FINISHED',
+  'REVIEW_ONLY','GOAL_AUTHORITY_REQUIRED','INVALID_GRAPH','INVALID_INPUT','MODEL_SNAPSHOT_REQUIRED','TASK_NOT_FOUND','INVALID_REVISION']);
+const completionPreflight=new Set(['DELIVERY_SCOPE_CHANGED','DELIVERY_NOT_READY','GOAL_NOT_READY','GOAL_STOPPED','RUN_CANCELLED',
+  'RUN_FINISHED','GOAL_AUTHORITY_REQUIRED','DELIVERY_REVIEW_ONLY','GOAL_REQUIREMENT_IMMUTABLE','INVALID_GOAL','INVALID_PLAN',
+  'INVALID_ACCEPTANCE','ACCEPTANCE_AUTHORITY_REQUIRED','ACCEPTANCE_REVISION_CONFLICT','RUN_NOT_FOUND']);
+
+function scopeChangeDetails(raw:unknown):DeliveryScopeChangedDetails|undefined {
+  if(!object(raw)||raw.submission!=='not_sent'||raw.currentStatus!=='ready'||
+    !['needs_plan','waiting_run','reviewing','needs_adjustment','not_checked'].some(status=>status===raw.requestedStatus)||
+    typeof raw.currentScopeHash!=='string'||!/^[a-f0-9]{64}$/.test(raw.currentScopeHash)||
+    typeof raw.requestedScopeHash!=='string'||!/^[a-f0-9]{64}$/.test(raw.requestedScopeHash)||raw.currentScopeHash===raw.requestedScopeHash||
+    !Array.isArray(raw.changedFields)||raw.changedFields.length<1||raw.changedFields.length>2||
+    !raw.changedFields.every(field=>field==='plan'||field==='acceptance')||raw.nextAction!=='retry_status_only_or_review_changed_scope')return;
+  return {submission:raw.submission,currentStatus:raw.currentStatus,requestedStatus:raw.requestedStatus as DeliveryScopeChangedDetails['requestedStatus'],
+    currentScopeHash:raw.currentScopeHash,requestedScopeHash:raw.requestedScopeHash,changedFields:[...new Set(raw.changedFields)],nextAction:raw.nextAction};
+}
+
 export function validateConversationEvent(value: unknown): ConversationEventInput {
   if (!object(value) || !nonempty(value.id,128) || !['text.delta','tool.started','tool.completed','tool.failed','canvas.focus','status'].includes(String(value.type))) fail('INVALID_EVENT','Conversation event is invalid');
   const input=value as Record<string,unknown>;
@@ -354,10 +374,11 @@ export function validateConversationEvent(value: unknown): ConversationEventInpu
     const p=input.problem;
     if(input.type!=='tool.failed'||!object(p)||!nonempty(p.code,64)||!/^[A-Z0-9_]+$/.test(p.code)||!nonempty(p.message,3000)||!['not_sent','sent','unknown'].includes(String(p.submission))||typeof p.scope!=='string'||!/^[a-f0-9]{64}$/.test(p.scope))fail('INVALID_EVENT','失败原因结构无效');
     const p2=p as Record<string,string>;
-    const known=['ACCEPTANCE_REQUIRED','ACCEPTANCE_BINDING_REQUIRED','INVALID_ACCEPTANCE_BINDING','ACCEPTANCE_REVISION_CONFLICT','REVISION_CONFLICT','DELIVERY_REQUIREMENTS_CHANGED','DELIVERY_NOT_READY','GOAL_STOPPED','RUN_CANCELLED','DOCUMENT_TEXT_AS_IMAGE_PROMPT','PRESERVE_WITHOUT_REFERENCE','WORKFLOW_NOT_EXECUTABLE','NODE_NOT_FOUND','TOOL_CALL_ID_MISSING'];
-    const typedPreflight=['INPUT_VALIDATION_FAILED','EXECUTION_DEPENDENCY_UNAVAILABLE','EXECUTION_PRECHECK_FAILED'];
-    if(p2.submission==='not_sent'&&(input.toolName!=='run_nodes'||![...known,...typedPreflight].includes(p2.code)))fail('INVALID_EVENT','未提交结论缺少受支持的前置校验依据');
-    problem={code:p2.code,message:redactDiagnostic(p2.message),submission:p2.submission as 'not_sent'|'sent'|'unknown',scope:p2.scope};
+    const known=input.toolName==='run_nodes'?executePreflight:input.toolName==='update_task_goal'?completionPreflight:undefined;
+    if(p2.submission==='not_sent'&&!known?.has(p2.code))fail('INVALID_EVENT','未提交结论缺少受支持的前置校验依据');
+    const details=p2.code==='DELIVERY_SCOPE_CHANGED'&&p2.submission==='not_sent'&&input.toolName==='update_task_goal'
+      ?scopeChangeDetails(p2.details):undefined;
+    problem={code:p2.code,message:redactDiagnostic(p2.message),submission:p2.submission as 'not_sent'|'sent'|'unknown',scope:p2.scope,...(details?{details}:{})};
   }
   if(input.resolvesToolCallIds!==undefined&&(input.type!=='tool.completed'||input.toolName!=='run_nodes'||!input.relatedRunId||typeof input.resolutionScope!=='string'||!/^[a-f0-9]{64}$/.test(input.resolutionScope)||!Array.isArray(input.resolvesToolCallIds)||input.resolvesToolCallIds.length<1||input.resolvesToolCallIds.length>100||!input.resolvesToolCallIds.every(id=>nonempty(id,128))))fail('INVALID_EVENT','问题解决关联无效');
   if(input.resolutionScope!==undefined&&!input.resolvesToolCallIds)fail('INVALID_EVENT','问题解决范围缺少关联');

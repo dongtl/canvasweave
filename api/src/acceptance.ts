@@ -17,6 +17,11 @@ const validIds = (value:unknown):value is string[] =>
   Array.isArray(value) && value.every(validId) && new Set(value).size===value.length;
 const positive = (value:unknown):value is number => Number.isSafeInteger(value) && Number(value)>0;
 
+export function referenceCoverageDeclarationIssue(item:AcceptanceItem):string|undefined {
+  if(!item.inputItemIds?.length && item.checks.some(check=>check.kind==='structural'&&check.rule==='reference_coverage'))
+    return '引用覆盖检查需要声明来源交付项（inputItemIds）。如果无需检查来源覆盖，请移除此检查。';
+}
+
 export function parseAcceptance(value:unknown):AcceptanceContract {
   if(!object(value) || value.schemaVersion!==1 || !positive(value.revision) ||
     !validIds(value.sourceMessageIds) || !value.sourceMessageIds.length ||
@@ -301,6 +306,10 @@ export function applyAcceptance(workspace:Workspace, task:Task, runs:Run[], run:
     fail('ACCEPTANCE_AUTHORITY_REQUIRED','接续运行只能补齐交付绑定',409);
   if(!previous && (run.status!=='running'||(!chat&&run.operation!=='resume')))
     fail('ACCEPTANCE_AUTHORITY_REQUIRED','当前运行不能创建验收清单',409);
+  for(const item of contract.items) {
+    const issue = referenceCoverageDeclarationIssue(item);
+    if(issue) return bad(`交付项 ${item.id}：${issue}`);
+  }
   for(const binding of contract.bindings) {
     const issue = bindingIssue(contract,binding,task.graph);
     if(issue) return bad(issue);

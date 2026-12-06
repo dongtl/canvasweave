@@ -96,3 +96,58 @@ test('模型漏填计划运行关联时，已成功且有效的节点记录可�
   d.records[0].status='succeeded';d.task.graph.nodes[0].data={label:'配图',prompt:'后续已修改'} as any;
   result=projectGoal(d.goals[0],d.task,d.runs,captured,d.records);assert.notEqual((result.plan[0] as any).status,'succeeded');
 });
+
+test('grouped steps distinguish partial node evidence from complete legacy execution',()=>{
+  const d=fixture(), goal=d.goals[0], run=d.runs[0];
+  d.task.graph.nodes=['a','b'].map(id=>({id,type:'output',position:{x:0,y:0},data:{label:id}}));
+  run.operation='execute';run.scope='all';
+  goal.plan=[{id:'both',title:'Both',nodeIds:['a','b'],runIds:[run.id]}];
+  const captured=new Map([[run.id,structuredClone(d.task.graph)]]);
+  const status=()=>(projectGoal(goal,d.task,d.runs,captured,d.records).plan[0] as {status:string}).status;
+  assert.equal(status(),'succeeded','legacy full run covered both required nodes');
+  run.scope='node';run.nodeId='a';
+  assert.notEqual(status(),'succeeded','a node-only legacy run cannot cover b');
+  run.scope='all';
+  const a={id:'a',runId:run.id,taskId:'p',nodeId:'a',nodeType:'output',definitionVersion:1,status:'succeeded' as const,inputs:{},startedAt:time};
+  d.records.push(a);
+  assert.notEqual(status(),'succeeded','partial modern evidence cannot establish both outputs');
+  d.records.push({...a,id:'b',nodeId:'b',status:'unknown'});
+  assert.equal(status(),'unknown');
+  d.records[1].status='running';
+  assert.equal(status(),'running');
+  d.records[1].status='succeeded';
+  d.records[0].stale=true;
+  assert.equal(status(),'needs_adjustment');
+});
+
+test('a completed conditional workflow allows its inactive branch to be skipped',()=>{
+  const d=fixture(), goal=d.goals[0], run=d.runs[0];
+  d.task.graph.nodes=['gate','yes','no'].map(id=>({id,type:id==='gate'?'condition':'output',position:{x:0,y:0},data:{label:id}}));
+  d.task.graph.edges=[{sourceNodeID:'gate',sourcePortID:'true',targetNodeID:'yes'},{sourceNodeID:'gate',sourcePortID:'false',targetNodeID:'no'}];
+  run.operation='execute';run.scope='all';
+  linkExecution(goal,run,d.task);
+  const captured=new Map([[run.id,structuredClone(d.task.graph)]]);
+  d.records=d.task.graph.nodes.map(node=>({id:node.id,runId:run.id,taskId:d.task.id,nodeId:node.id,nodeType:node.type,
+    definitionVersion:1,status:node.id==='no'?'skipped':'succeeded',inputs:{},outputs:node.id==='gate'?{value:true}:{},startedAt:time}));
+  const status=()=>(projectGoal(goal,d.task,d.runs,captured,d.records).plan[0] as {status:string}).status;
+  assert.equal(status(),'succeeded');
+  run.status='interrupted';
+  assert.equal(status(),'interrupted');
+  run.status='succeeded';
+  goal.plan=[{id:'specific',title:'Produce the other output',nodeIds:['no'],runIds:[run.id]}];
+  assert.equal(status(),'planned','skipping an explicitly required individual output does not produce it');
+});
+
+test('overlapping executions use the latest started attempt for the same required node',()=>{
+  const d=fixture(), goal=d.goals[0], earlier=d.runs[0];
+  d.task.graph.nodes=[{id:'image',type:'image.generate',position:{x:0,y:0},data:{label:'Image'}}];
+  earlier.operation='execute';earlier.nodeId='image';earlier.scope='node';earlier.status='failed';
+  const later={...earlier,id:'other-run',createdAt:'2026-12-03T00:01:00Z',status:'succeeded' as const};
+  d.runs.push(later);
+  const captures=new Map(d.runs.map(run=>[run.id,d.task.graph]));
+  goal.plan=[{id:'produce',title:'Current image',nodeIds:['image'],runIds:[earlier.id,later.id]}];
+  const record={id:'attempt1',runId:later.id,taskId:d.task.id,nodeId:'image',nodeType:'image.generate',
+    definitionVersion:1,status:'succeeded' as const,inputs:{},startedAt:'2026-12-03T00:02:00Z'};
+  d.records=[record,{...record,id:'attempt2',runId:earlier.id,status:'failed',startedAt:'2026-12-03T00:03:00Z'}];
+  assert.equal((projectGoal(goal,d.task,d.runs,captures,d.records).plan[0] as {status:string}).status,'failed');
+});

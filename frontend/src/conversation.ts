@@ -42,6 +42,7 @@ export interface ConversationProgress {
         text: string;
     }[];
     statusText?: string;
+    preCompletionNote?: {label:string; text:string};
     run?: Run;
 }
 /** Stored status events are historical; the latest Run determines what is live. */
@@ -71,6 +72,13 @@ export function conversationProgress(events: ConversationEvent[], messages: Mess
                 group.skillReads ??= [];
                 if (!group.skillReads.some(item => item.id === event.id))
                     group.skillReads.push({ id: event.id, text: event.text });
+            }
+            else if (event.toolName === "delivery.pre_completion_note" && event.text) {
+                const separator = event.text.indexOf("\n");
+                if (separator >= 0) {
+                    group.preCompletionNote ??= {label: event.text.slice(0, separator), text: ""};
+                    group.preCompletionNote.text += event.text.slice(separator + 1);
+                }
             }
             else
                 group.statusText = event.text;

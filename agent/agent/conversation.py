@@ -148,7 +148,7 @@ class DeepConversation:
                 skill_versions: dict | None = None, on_skill_read: Callable | None = None,
                 delivery_context: Callable | None = None,
                 delivery_report_context: Callable | None = None, delivery_review_only: bool = False,
-                recovery_context: Callable | None = None,
+                recovery_context: Callable | None = None, delivery_completion: Callable | None = None,
                 context_refs: list[dict] | None = None, canvas_context: list[dict] | None = None,
                 locale: str | None = None) -> str:
         """Feed the current user message once; import old API history only on first checkpoint."""
@@ -239,7 +239,8 @@ class DeepConversation:
                                      SkillReadAuditMiddleware(files, skill_versions, on_skill_read)]}]
         delivery_middleware = []
         if delivery_report_context:
-            delivery_middleware.append(AuthoritativeDeliveryMiddleware(delivery_report_context, delivery_review_only, recovery_context, emit, locale))
+            delivery_middleware.append(AuthoritativeDeliveryMiddleware(delivery_report_context, delivery_review_only,
+                recovery_context, emit, locale, completion=delivery_completion))
         elif recovery_context:
             delivery_middleware.append(AuthoritativeDeliveryMiddleware(lambda force=False:None, recovery_context=recovery_context, emit=emit, locale=locale))
         elif delivery_context:

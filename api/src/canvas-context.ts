@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import type {Asset,AssetRef,CanvasRelationship,NodeRun,Run,Task,TaskEvent} from './contracts.js';
+import type {ActivityIssue,Asset,AssetRef,CanvasRelationship,NodeRun,Run,Task,TaskEvent} from './contracts.js';
 import {ApiError,object,templateSelectors} from './domain.js';
 import {event,type Workspace} from './workspace.js';
 import type {readCanvas} from './node-records.js';
@@ -152,7 +152,7 @@ function selectedFreshness(nodeId:string,state:Awaited<ReturnType<typeof readCan
  const status=selections.length?(statuses.size===1?selections[0].status:'partial'):(latest?.status==='succeeded'?(latest.stale?'stale':'current'):'unknown');
  return {status,selections,pendingNodeIds:[...new Set(state.images.filter(image=>image.nodeId===nodeId).flatMap(image=>image.pendingNodeIds))]};
 }
-export function canvasContext(task:Task,state:Awaited<ReturnType<typeof readCanvas>>,workspace:Workspace,query:CanvasContextQuery){
+export function canvasContext(task:Task,state:Awaited<ReturnType<typeof readCanvas>>,workspace:Workspace,query:CanvasContextQuery,diagnostics:ActivityIssue[]){
  const relationships=canvasRelationships(task,state.assets),allIds=new Set(task.graph.nodes.map(node=>node.id)),requested=query.nodeIds??[];
  const scope=requested.length?canvasScope(relationships,requested):undefined;
  const changedIds=workspace.events.filter(event=>event.type==='canvas.changed').reverse().flatMap(event=>((event.data as any)?.changes??[]).flatMap((change:CanvasChange)=>change.entity==='node'?[change.id]:change.entity==='imageSelection'?(()=>{try{return [JSON.parse(change.id)[0]];}catch{return [];}})():[]));
@@ -169,6 +169,7 @@ export function canvasContext(task:Task,state:Awaited<ReturnType<typeof readCanv
  const page=canvasChanges(workspace,{afterSequence:query.afterSequence,limit:20},scope);
  const detailsRead={tool:'read_canvas_context',include_details:true,node_limit:query.nodeLimit,...(query.nodeIds?{node_ids:query.nodeIds}:{})};
  const project=(value:unknown)=>query.includeDetails?value:bounded(value,'','',detailsRead);
+ const diagnosticPage=query.includeDetails?diagnostics:diagnostics.slice(-12);
  const scopeIds=scope?[...scope]:undefined,shownScope=query.includeDetails?scopeIds:scopeIds?.slice(0,50);
  const changes={...page,scope:{...page.scope,nodeIds:shownScope??null,nodeCoverage:scopeIds?listCoverage(scopeIds.length,shownScope!.length,detailsRead):null},events:page.events.map(event=>({...event,data:query.includeDetails?event.data:bounded(event.data,'','',{tool:'read_canvas_changes',after_sequence:event.sequence-1,through_sequence:event.sequence,limit:1})})),summary:semanticSummary(workspace,query.afterSequence,!!query.includeDetails,scope)};
  const controlRuns=runs.map(run=>Object.fromEntries(['id','operation','status','inputRevision','nodeId','scope','targetNodeIds','imageNodeIds','goalId','parentRunId','agentTaskId','cancelRequestedAt','dispatchUnconfirmed','failure','error','canvasAction','createdAt','updatedAt'].filter(key=>Object.hasOwn(run,key)).map(key=>[key,(run as any)[key]])));
@@ -187,7 +188,8 @@ export function canvasContext(task:Task,state:Awaited<ReturnType<typeof readCanv
   view:{taskRevision:task.revision,semanticRevision:workspace.semanticRevision,layoutRevision:workspace.layoutRevision,eventSequence:workspace.events.at(-1)?.sequence??0},
   coverage:{partial:includedNodeIds.length<allIds.size,totalNodes:allIds.size,includedNodeIds,requestedNodeIds:requested,missingNodeIds:requested.filter(id=>!allIds.has(id)),scopeTotalNodes:ordered.length,remainingNodeIds:remainingPage,remainingCoverage:listCoverage(remaining.length,remainingPage.length,detailsRead),scopeNodeIds:shownScope??null,scopeNodeCoverage:scopeIds?listCoverage(scopeIds.length,shownScope!.length,detailsRead):null},
   ...evidence,
-  control:{goal:project(goal),runs:runPage.map(project),runCoverage:{...listCoverage(runs.length,runPage.length,detailsRead),totalProjectRuns:state.runs.length,allUnresolvedIncludedInCritical:true},
+  control:{goal:project(goal),diagnostics:{items:diagnosticPage.map(project),...listCoverage(diagnostics.length,diagnosticPage.length,detailsRead)},
+   runs:runPage.map(project),runCoverage:{...listCoverage(runs.length,runPage.length,detailsRead),totalProjectRuns:state.runs.length,allUnresolvedIncludedInCritical:true},
    critical:{runs:criticalRuns.map(run=>({id:run.id,goalId:run.goalId,operation:run.operation,status:run.status,cancelRequestedAt:run.cancelRequestedAt,dispatchUnconfirmed:run.dispatchUnconfirmed})),coverage:{total:criticalRuns.length,included:criticalRuns.length,complete:true},agentTasks:workspace.agentTasks.filter(member=>['running','queued','waiting_dependencies','cancelled'].includes(member.status)).map(member=>({id:member.id,goalId:member.goalId,runId:member.runId,status:member.status}))},
    agentTasks:memberPage.map(({fingerprint,...member})=>project(member)),agentTaskCoverage:{...listCoverage(members.length,memberPage.length,detailsRead),totalProjectAgentTasks:workspace.agentTasks.length,filtered:!!scope,goalId:workspace.goal?.id??null},
    questions:(query.includeDetails?workspace.goal?.questions??[]:(workspace.goal?.questions??[]).slice(-12)).map(project),questionCoverage:listCoverage(workspace.goal?.questions?.length??0,query.includeDetails?workspace.goal?.questions?.length??0:Math.min(12,workspace.goal?.questions?.length??0),detailsRead),

@@ -2,7 +2,8 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {AcceptanceBinding, AcceptanceItem, Asset, DeliveryAssignment, DeliveryBatch, DeliveryIssue,
   DeliveryItem, DeliveryOutput, DeliveryReport, DeliverySession, DeliveryStatus, DeliveryVerdict, Goal, ImageIdentity, NodeRun, Run, StructuralRule, Task, WorkflowNode} from './contracts.js';
-import {bindingIssue, deliveryRecords, executedMaterialIds, executionWithAncestors, inputCoverageIssue, isPaidImageNode, requirementMessages, selectedOutput} from './acceptance.js';
+import {bindingIssue, deliveryRecords, executedMaterialIds, executionWithAncestors, inputCoverageIssue, isPaidImageNode,
+  referenceCoverageDeclarationIssue, requirementMessages, selectedOutput} from './acceptance.js';
 import {object} from './domain.js';
 import {executionEvidence} from './execution-evidence.js';
 
@@ -133,9 +134,11 @@ export function deriveDeliveryReport(data:DeliveryData):DeliveryReport {
     };
     const boundOutputs:Array<{asset:Asset;sourceIds:string[]}> = [];
     const bindingProblems = bindings.flatMap(binding=>bindingIssue(contract!,binding,task.graph)??[]);
+    const declarationIssue = referenceCoverageDeclarationIssue(item);
+    if(declarationIssue) flag('REFERENCE_COVERAGE_SOURCES_REQUIRED',declarationIssue,'needs_plan');
     if(!bindings.length) flag('BINDING_MISSING','交付项缺少节点输出绑定','needs_plan');
     for(const problem of bindingProblems) flag('BINDING_INVALID',problem,'needs_plan');
-    let current = !!bindings.length, referenceCoverage = !!bindings.length;
+    let current = !!bindings.length, referenceCoverage = !!bindings.length&&!declarationIssue;
     for(const binding of bindings) {
       const node = task.graph.nodes.find(node=>node.id===binding.nodeId);
       const record = byNode.get(binding.nodeId);

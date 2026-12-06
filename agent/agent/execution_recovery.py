@@ -10,7 +10,8 @@ _PAID = {'llm', 'image.generate', 'image.edit'}
 def resume_context(snapshot, workspace, run):
     goal = workspace.get('goal') or {}
     if run.get('goalId') and (goal.get('id') != run['goalId'] or goal.get('status') == 'stopped'):
-        raise RunInterrupted('当前目标已停止或被替换，保留已有结果。')
+        raise RunInterrupted('The goal was stopped or replaced. Existing results are preserved.' if run.get('locale') == 'en'
+                             else '当前目标已停止或被替换，保留已有结果。')
     events = set(run.get('resumeEventIds') or [])
     triggers = {event.get('runId') for event in workspace.get('events', []) if event.get('id') in events}
     triggers.add(run.get('parentRunId') if run.get('operation') == 'resume' else run['id'])
@@ -21,7 +22,8 @@ def resume_context(snapshot, workspace, run):
         children = {row['id'] for row in runs if row.get('parentRunId') in related}
         if children <= related: break
         related.update(children)
-    outcomes = [row for row in runs if row['id'] in related and row.get('operation') in {'execute','generate','delegate'}]
+    related_work = [row for row in runs if row['id'] in related and row.get('operation') in {'execute','generate','delegate','export'}]
+    outcomes = [row for row in related_work if row.get('operation') != 'export']
     records = [row for row in snapshot.get('nodeRuns', []) if row.get('runId') in related]
     latest = {row.get('nodeId'):row for row in records if row.get('nodeId')}
     failures, unknown = [], set()
@@ -54,6 +56,7 @@ def resume_context(snapshot, workspace, run):
             else 'repair' if failures else 'continue')
     return {'mode':mode,'goalId':goal.get('id'),'goalStatus':goal.get('status'),
             'hasExecutionWork':any(row.get('operation') in {'execute','generate','delegate','export'} for row in runs),
+            'hasRelatedExecutionWork':bool(related_work),
             'triggerRunIds':sorted(triggers),
             'failures':failures,'unknownNodeIds':sorted(unknown),
             'successfulNodeIds':sorted({row['nodeId'] for row in records if row.get('status')=='succeeded' and not row.get('stale')}),

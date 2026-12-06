@@ -63,6 +63,7 @@ const messages:Record<string,string>={
   INVALID_CANVAS_CONTEXT:'The selected canvas positions and file versions do not match. Select the images again.',
   ACTIVITY_CONFLICT:'The active task changed. Refresh activity details and select the intended task again.',
   ACTIVITY_SCOPE_CHANGED:'The output versions or review scope changed. Refresh the activity before requesting a review.',
+  DELIVERY_SCOPE_CHANGED:'This update changes the reviewed delivery scope. Submit only the completion status, or review the changed scope first.',
   QUESTION_CLOSED:'This question has already been answered or stopped. Check the latest task status before continuing.',
   RUN_FINISHED:'This run has ended or its outcome needs verification. Check the activity before continuing.',
   RUN_CANCELLED:'This run was cancelled or replaced. Check the latest activity.',

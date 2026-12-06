@@ -5,6 +5,20 @@ import * as conversation from "../src/conversation.ts";
 const event = (id, sequence, type, extra = {}) => ({ id, taskId: "a", runId: "r1", sequence, type, createdAt: "2026-09-17T01:00:00Z", ...extra });
 const run = { id: "r1", taskId: "a", operation: "chat", status: "running", createdAt: "2026-09-17T01:00:00Z", updatedAt: "2026-09-17T01:00:02Z", inputRevision: 1 };
 
+test("完成前的长说明保存在可展开的过程记录中，后续状态不替换或并入最终回复", () => {
+  const label = "Before completion was confirmed (assistant note)";
+  const events = [
+    event("first", 1, "status", { toolName: "delivery.pre_completion_note", text: label + "\nThe saved blue " }),
+    event("second", 2, "status", { toolName: "delivery.pre_completion_note", text: label + "\nvariant is ready for closure." }),
+    event("final", 3, "text.delta", { text: "The goal is marked complete." }),
+    event("end", 4, "status", { text: "Reply complete" }),
+  ];
+  const [turn] = conversation.conversationProgress(events, [], [{...run,status:"succeeded"}]);
+  assert.deepEqual(turn.preCompletionNote, {label, text:"The saved blue variant is ready for closure."});
+  assert.equal(turn.text, "The goal is marked complete.");
+  assert.equal(turn.statusText, "Reply complete");
+});
+
 test("专家文本和工具过程留在团队记录，主对话只显示协调者 chat/resume", () => {
   const runs = [run, { ...run, id: "expert", operation: "delegate", agentTaskId: "member" }, { ...run, id: "follow", operation: "resume" }];
   const events = [event("e1", 1, "text.delta", { runId: "expert", text: '{"summary":"专家结果"}' }), event("e2", 2, "tool.started", { runId: "expert", toolName: "view_workspace_image" }), event("e3", 3, "text.delta", { runId: "follow", text: "已收到结果" })];

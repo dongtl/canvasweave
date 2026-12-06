@@ -27,7 +27,8 @@ from .v2 import V2Executor
 from .canvas_tools import build_canvas_tools
 from .conversation import DeepConversation
 from .canvas_context import canvas_scope
-from .delivery_review import build_authoritative_delivery_context, build_delivery_context, delivery_report_text, is_image_execution_resume
+from .delivery_review import (build_authoritative_completion, build_authoritative_delivery_context,
+                              build_delivery_context, delivery_report_text, is_image_execution_resume)
 from .execution_recovery import resume_context
 from .delivery_reviewer import DeliveryReviewer, delivery_execution_blocked
 from .tool_output_recovery import ModelOutputError
@@ -715,6 +716,9 @@ class AgentRuntime:
                 inputs['delivery_report_context'] = build_authoritative_delivery_context(self.api, task_id, run)
                 inputs['delivery_review_only'] = bool(run.get('deliveryReview'))
                 inputs['recovery_context'] = lambda: resume_context(self.api.snapshot(task_id),self.api.workspace(task_id),run)
+                if run.get('operation') in {'chat', 'resume'} and not run.get('deliveryReview') and callable(getattr(self.api, 'update_goal', None)):
+                    inputs['delivery_completion'] = build_authoritative_completion(self.api, task_id, run_id,
+                        lambda: self._ensure_running(run_id))
                 if delivery_report is not None:
                     message += '\n\n平台当前交付报告：\n' + delivery_report_text(delivery_report,run.get('locale'))
                 elif run.get('operation') == 'chat':

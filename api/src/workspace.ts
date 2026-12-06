@@ -12,7 +12,12 @@ export async function writeWorkspace(db:Db,taskId:string,w:Workspace){if(w.goal)
 export function event(w:Workspace,taskId:string,type:string,data:unknown={},links:Partial<TaskEvent>={}):TaskEvent{const e={id:uuid(),taskId,sequence:(w.events.at(-1)?.sequence??0)+1,type,source:'api',data,createdAt:now(),...links};w.events.push(e);return e;}
 export function active(goal:Goal|null|undefined){return !!goal&&!['stopped','completed','waiting_user','deliverable'].includes(goal.status);}
 export function assertActive(w:Workspace,goalId?:string){if(!active(w.goal)||w.goal?.id!==goalId)throw new ApiError(409,'GOAL_STOPPED','目标已停止或等待用户，请重新确认目标');}
-export function assertRunAuthority(w:Workspace,run:Run){assertActive(w,run.goalId);const a=run.operation==='delegate'?w.agentTasks.find(a=>a.id===run.agentTaskId):undefined;if(run.cancelRequestedAt||(run.operation==='delegate'&&(!a||a.runId!==run.id||a.status==='cancelled')))throw new ApiError(409,'RUN_CANCELLED','运行已取消或已被新的专家尝试替代');if(['interrupted','failed','unknown'].includes(run.status))throw new ApiError(409,'RUN_FINISHED','上级运行已结束或结果待确认，无法继续操作');}
+export function assertRunAuthority(w:Workspace,run:Run,replayCompletedGoal=false){
+  if(!replayCompletedGoal||w.goal?.status!=='completed'||w.goal.id!==run.goalId)assertActive(w,run.goalId);
+  const a=run.operation==='delegate'?w.agentTasks.find(a=>a.id===run.agentTaskId):undefined;
+  if(run.cancelRequestedAt||(run.operation==='delegate'&&(!a||a.runId!==run.id||a.status==='cancelled')))throw new ApiError(409,'RUN_CANCELLED','运行已取消或已被新的专家尝试替代');
+  if(['interrupted','failed','unknown'].includes(run.status))throw new ApiError(409,'RUN_FINISHED','上级运行已结束或结果待确认，无法继续操作');
+}
 export function ensureGoal(w:Workspace,task:Task,run:Run){if(!w.goal||['stopped','completed'].includes(w.goal.status)){w.goal={id:uuid(),taskId:task.id,parentRunId:run.id,requirement:run.message??task.requirement,status:'active',plan:[],constraints:[],resumeCount:0,createdAt:now(),updatedAt:now()};w.goals.push(w.goal);event(w,task.id,'goal.created',{}, {goalId:w.goal.id,runId:run.id});}else{w.goal.status='active';w.goal.resumeCount=0;}run.goalId=w.goal.id;return w.goal;}
 export function semantic(graph:Workflow){return {...graph,nodes:graph.nodes.map(({position,...node})=>node)};}
 function sameSemantics(old:Task,next:Task){

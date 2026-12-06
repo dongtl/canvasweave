@@ -1,19 +1,54 @@
 """Internal business API client. All asset IDs are checked against the current task."""
 import json
+import re
 import httpx
 from urllib.parse import quote
 from time import perf_counter
-from .diagnostics import current_request_id, event
+from .diagnostics import current_request_id, event, public_diagnostic_text
 from .runtime_control import current_run_id
 
 
-def api_error_code(exc: httpx.HTTPStatusError) -> str | None:
-    """Read only the typed API error code, never its message as tool feedback."""
+def _api_error(exc: httpx.HTTPStatusError) -> dict:
     try:
-        code = exc.response.json().get('error', {}).get('code')
+        error = exc.response.json().get('error')
     except (ValueError, AttributeError):
-        return None
+        return {}
+    return error if isinstance(error, dict) else {}
+
+
+def api_error_code(exc: httpx.HTTPStatusError) -> str | None:
+    code = _api_error(exc).get('code')
     return code if isinstance(code, str) else None
+
+
+def _delivery_scope_details(details):
+    statuses = {'needs_plan', 'waiting_run', 'reviewing', 'needs_adjustment', 'not_checked', 'ready'}
+    if not isinstance(details, dict):
+        return None
+    changed = details.get('changedFields')
+    if not (details.get('submission') == 'not_sent' and details.get('currentStatus') == 'ready'
+            and isinstance(details.get('requestedStatus'), str) and details['requestedStatus'] in statuses
+            and all(isinstance(details.get(key), str) and re.fullmatch(r'[0-9a-f]{64}', details[key])
+                    for key in ('currentScopeHash', 'requestedScopeHash'))
+            and isinstance(changed, list) and 1 <= len(changed) <= 2
+            and all(field in ('plan', 'acceptance') for field in changed)
+            and details.get('nextAction') == 'retry_status_only_or_review_changed_scope'):
+        return None
+    return {key: details[key] for key in ('submission', 'currentStatus', 'requestedStatus',
+            'currentScopeHash', 'requestedScopeHash', 'changedFields', 'nextAction')}
+
+
+def api_error_problem(exc: httpx.HTTPStatusError, *, submission, message, preserve_message=False, code=None):
+    """Read bounded platform diagnostics; exclude arbitrary response fields and provider bodies."""
+    error = _api_error(exc)
+    candidate = code or error.get('code')
+    code = candidate if isinstance(candidate, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', candidate) else 'TOOL_FAILED'
+    if preserve_message and isinstance(error.get('message'), str):
+        message = public_diagnostic_text(error['message'])[:1000] or message
+    result = {'code': code, 'message': message, 'submission': submission}
+    if code == 'DELIVERY_SCOPE_CHANGED' and (details := _delivery_scope_details(error.get('details'))):
+        result['details'] = details
+    return result
 
 
 class AssetUnavailable(ValueError):

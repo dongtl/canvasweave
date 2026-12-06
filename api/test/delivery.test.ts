@@ -359,6 +359,172 @@ const decisions=(batch:DeliveryBatch,verdict:DeliveryVerdict='passed')=>batch.as
   itemId,checkId,verdict,findings:[verdict==='passed'?'Checked the supplied images':'The source could not be confirmed']
 }));
 
+async function readyCompletion(t:test.TestContext) {
+  const fixture=await setup(t);
+  const {app,owner,post,report}=fixture;
+  const start=await post('delivery/sessions',{parentRunId:owner.id,requestKind:'automatic'});
+  assert.equal(start.statusCode,200,start.body);
+  const {session}=start.json();
+  for(const batch of session.batches as DeliveryBatch[]) {
+    const base={parentRunId:owner.id,batchId:batch.id};
+    const observed=await post(`delivery/sessions/${session.id}/observations`,{...base,images:batch.images});
+    assert.equal(observed.statusCode,200,observed.body);
+    const reviewed=await post(`delivery/sessions/${session.id}/reviews`,{...base,results:decisions(batch)});
+    assert.equal(reviewed.statusCode,200,reviewed.body);
+  }
+  await app.store.finishRun(owner.id,'succeeded');
+  const followup=await app.store.nextQueued('chat');assert(followup);
+  assert(await app.store.claimRun(followup.id));
+  const ready=await report();
+  assert.equal(ready.status,'ready');
+  return {...fixture,followup,ready};
+}
+
+for(const cause of ['explicit wait','resume limit']) {
+  test('ready delivery preserves '+cause+' without freezing the activity',async t=>{
+    const {app,task,post,followup,report}=await readyCompletion(t);
+    if(cause==='explicit wait'){
+      const result=await post('goal',{parentRunId:followup.id,status:'waiting_user'});
+      assert.equal(result.statusCode,200,result.body);
+    }else{
+      await app.store.workspaceEdit(task.id,async w=>{w.goal!.resumeCount=8;});
+      await app.store.finishRun(followup.id,'interrupted',undefined,'startup_recovery');
+    }
+    if(cause==='explicit wait')await app.store.finishRun(followup.id,'succeeded');
+    const workspace=await app.store.workspace(task.id);
+    assert.equal((await report()).status,'ready');
+    assert.equal(workspace.goal?.questions?.some(q=>q.status==='open')??false,false);
+    assert.equal(workspace.goal?.status,'waiting_user');
+    assert(!workspace.events.some(e=>e.type==='goal.closed'&&e.goalId===followup.goalId));
+    const activity=await app.inject({method:'GET',url:`/api/tasks/${task.id}/activities/goal:${followup.goalId}`});
+    assert.equal(activity.json().historyFrozen,false);
+  });
+}
+
+for(const field of ['plan','acceptance'] as const) {
+  test(`completion reports which reviewed scope a changed ${field} would invalidate`,async t=>{
+    const {app,task,post,report,acceptance,followup,ready}=await readyCompletion(t);
+    const prior=await app.store.workspace(task.id);
+    const changed=field==='plan'
+      ? {plan:[{id:'update',title:'Private plan title',required:false}]}
+      : {acceptance:{...acceptance,revision:2}};
+    const rejected=await post('goal',{parentRunId:followup.id,status:'completed',...changed});
+    assert.equal(rejected.statusCode,409,rejected.body);
+    const {error}=rejected.json();
+    assert.equal(error.code,'DELIVERY_SCOPE_CHANGED');
+    assert.deepEqual(error.details,{submission:'not_sent',currentStatus:'ready',requestedStatus:'not_checked',
+      currentScopeHash:ready.scopeHash,requestedScopeHash:error.details.requestedScopeHash,changedFields:[field],
+      nextAction:'retry_status_only_or_review_changed_scope'});
+    assert.match(error.details.requestedScopeHash,/^[\da-f]{64}$/);
+    assert.notEqual(error.details.requestedScopeHash,ready.scopeHash);
+    assert(!rejected.body.includes('Private plan title'));
+    const after=await app.store.workspace(task.id);
+    assert.deepEqual(after.goal,prior.goal);
+    assert.deepEqual(after.events,prior.events);
+    assert.equal((await report()).scopeHash,ready.scopeHash);
+    assert.equal(after.delivery?.status,'ready');
+  });
+}
+
+test('status-only completion can be replayed once the API accepted it without rewriting the reviewed scope',async t=>{
+  const {app,task,post,report,followup,ready}=await readyCompletion(t);
+  const payload={parentRunId:followup.id,status:'completed'};
+  const completed=await post('goal',payload);
+  assert.equal(completed.statusCode,200,completed.body);
+  const after=await app.store.workspace(task.id);
+  const replay=await post('goal',payload);
+  assert.equal(replay.statusCode,200,replay.body);
+  assert.deepEqual(replay.json(),completed.json());
+  assert.deepEqual((await app.store.workspace(task.id)).events,after.events);
+  assert.equal((await report()).scopeHash,ready.scopeHash);
+});
+
+test('a scope diagnostic stays known-unsent and bounded when the tool failure is restored',async t=>{
+  const {app,task,followup,ready}=await readyCompletion(t);
+  const prefix=`/internal/tasks/${task.id}/runs/${followup.id}`;
+  const headers={'x-internal-token':'local'};
+  const details={submission:'not_sent',currentStatus:'ready',requestedStatus:'not_checked',currentScopeHash:ready.scopeHash,
+    requestedScopeHash:'a'.repeat(64),changedFields:['plan'],nextAction:'retry_status_only_or_review_changed_scope'};
+  const problem={code:'DELIVERY_SCOPE_CHANGED',message:'The requested plan changes the reviewed scope',scope:'b'.repeat(64),submission:'not_sent',
+    details:{...details,raw:'Private diagnostic text'}};
+  const saved=await app.inject({method:'POST',url:prefix+'/events',headers,payload:{id:'scope-failure',type:'tool.failed',toolName:'update_task_goal',problem}});
+  assert.equal(saved.statusCode,200,saved.body);
+  const restored=await app.inject({method:'GET',url:`/api/tasks/${task.id}/conversation-events`,headers});
+  assert.equal(restored.statusCode,200,restored.body);
+  assert.deepEqual(restored.json().events.find((event:any)=>event.id==='scope-failure')?.problem,{...problem,details});
+  const activity=await app.inject({method:'GET',url:`/api/tasks/${task.id}/activities/goal:${followup.goalId}`});
+  assert.equal(activity.statusCode,200,activity.body);
+  assert.deepEqual(activity.json().issues.find((issue:any)=>issue.code===problem.code)?.details,details);
+  const restoredContext=await app.inject({method:'GET',url:`/internal/tasks/${task.id}/canvas-context`,headers});
+  assert.equal(restoredContext.statusCode,200,restoredContext.body);
+  assert.deepEqual(restoredContext.json().control.diagnostics.items.find((issue:any)=>issue.code===problem.code)?.details,details);
+});
+
+for(const guard of ['active execution','unknown execution','unknown follow-up','open question','stop','manual semantic edit'] as const) {
+  test(`status-only completion remains blocked by ${guard}`,async t=>{
+    const {app,task,post,followup,edit,report}=await readyCompletion(t);
+    if(guard==='active execution'||guard==='unknown execution') {
+      const execution=await post('runs',{parentRunId:followup.id,requestId:'new-work',scope:'node',nodeId:'rose',
+        expectedRevision:(await app.store.getTask(task.id))!.revision});
+      assert.equal(execution.statusCode,200,execution.body);
+      const {run}=execution.json();
+      assert(await app.store.claimRun(run.id));
+      if(guard==='unknown execution')await app.store.completeExecution(task.id,run.id,'unknown');
+    } else if(guard==='unknown follow-up') {
+      await app.store.createRun({id:'unresolved-followup',taskId:task.id,goalId:followup.goalId,operation:'resume',status:'unknown',
+        inputRevision:(await app.store.getTask(task.id))!.revision,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()});
+      assert.equal((await report()).status,'ready');
+    } else if(guard==='open question') {
+      const asked=await post('questions',{id:'confirmation',parentRunId:followup.id,text:'Which version?',options:[],nodeIds:[]});
+      assert.equal(asked.statusCode,200,asked.body);
+    } else if(guard==='stop') {
+      await app.store.stopGoal(task.id,followup.goalId);
+    } else {
+      await edit([{type:'bind_input',id:'rose',inputName:'prompt',value:{type:'constant',content:'manual prompt update'}}]);
+      assert.equal((await report()).status,'needs_adjustment');
+    }
+    const before=await app.store.workspace(task.id);
+    const rejected=await post('goal',{parentRunId:followup.id,status:'completed'});
+    assert.equal(rejected.statusCode,409,rejected.body);
+    assert.equal(rejected.json().error.code,['open question','stop'].includes(guard)?'GOAL_STOPPED':'GOAL_NOT_READY');
+    const after=await app.store.workspace(task.id);
+    assert.deepEqual(after.goal,before.goal);
+    assert.deepEqual(after.events,before.events);
+  });
+}
+
+test('frozen activity identifies a legacy empty coverage declaration while retaining other review evidence',async t=>{
+  const {app,task,followup,post}=await readyCompletion(t);
+  assert.equal((await post('goal',{parentRunId:followup.id,status:'completed'})).statusCode,200);
+  await app.store.finishRun(followup.id,'succeeded');
+  const historical=await app.store.workspaceEdit(task.id,async w=>{
+    const closure=w.activityClosures![followup.goalId];
+    assert.equal(closure.delivery!.status,'ready');
+    const contract=closure.goal.acceptance!;
+    const definition=contract.items.find(item=>item.id==='bouquet')!;
+    const check={id:'old-coverage',kind:'structural',rule:'reference_coverage',description:'Cover declared sources'} as const;
+    definition.inputItemIds=[];
+    definition.checks.push(check);
+    w.goal!.acceptance=contract;
+    const bouquet=closure.delivery!.items.find(item=>item.id==='bouquet')!;
+    bouquet.checks.push({...check,verdict:'passed',findings:[]});
+    return structuredClone(closure);
+  });
+  const response=await app.inject({method:'GET',url:`/api/tasks/${task.id}/activities/goal:${followup.goalId}`});
+  assert.equal(response.statusCode,200,response.body);
+  const activity=response.json();
+  assert.equal(activity.historyFrozen,true);
+  assert.equal(activity.canContinue,true);
+  assert.equal(activity.delivery.status,'needs_plan');
+  assert(activity.delivery.issues.some((issue:any)=>issue.code==='REFERENCE_COVERAGE_SOURCES_REQUIRED'&&issue.itemId==='bouquet'));
+  const bouquet=activity.delivery.items.find((item:any)=>item.id==='bouquet');
+  assert(bouquet.checks.find((check:any)=>check.id==='old-coverage').verdict!=='passed');
+  assert.equal(bouquet.checks.find((check:any)=>check.id==='content').verdict,'passed');
+  assert.deepEqual(bouquet.outputs,historical.delivery!.items.find(item=>item.id==='bouquet')!.outputs);
+  assert.equal(activity.delivery.scopeHash,historical.delivery!.scopeHash);
+  await app.store.workspaceEdit(task.id,async w=>assert.deepEqual(w.activityClosures![followup.goalId],historical));
+});
+
 test('only authoritative results for both batches unlock completion',async t=>{
   const {app,task,owner,post,report}=await setup(t);
   assert.equal((await post('workspace/entries',{kind:'review',title:'Old notes',content:'all passed'})).statusCode,200);

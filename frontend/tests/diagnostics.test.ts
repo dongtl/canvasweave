@@ -52,6 +52,54 @@ test("malformed API error fields fall back to safe strings", async () => {
   } finally { globalThis.fetch = original; }
 });
 
+test("a rejected completion retains actionable scope diagnostics without reporting their payload", async () => {
+  const original = globalThis.fetch;
+  const reports: unknown[] = [];
+  const details = {
+    submission: "not_sent",
+    currentStatus: "ready",
+    requestedStatus: "not_checked",
+    currentScopeHash: "reviewed-scope",
+    requestedScopeHash: "changed-scope",
+    changedFields: ["plan"],
+    nextAction: "retry_status_only_or_review_changed_scope",
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("diagnostics")) {
+      reports.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 202 });
+    }
+    return new Response(JSON.stringify({ error: {
+      code: "DELIVERY_SCOPE_CHANGED", message: "The requested plan invalidates its review.", details,
+    } }), { status: 409, headers: { "X-Request-ID": "completion-scope-123" } });
+  };
+  try {
+    await assert.rejects(request("/api/tasks/project/goal", { method: "POST" }), (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.code, "DELIVERY_SCOPE_CHANGED");
+      assert.equal(error.requestId, "completion-scope-123");
+      assert.deepEqual(error.details, details);
+      return true;
+    });
+    assert.equal(reports.length, 1);
+    assert.doesNotMatch(JSON.stringify(reports), /reviewed-scope|changed-scope|nextAction|requestedStatus/);
+  } finally { globalThis.fetch = original; }
+});
+
+test("invalid structured error details do not become recovery instructions", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes("diagnostics")
+    ? new Response(null, { status: 202 })
+    : new Response(JSON.stringify({ error: { code: "BAD_INPUT", message: "Bad input", details: ["not an object"] } }), { status: 400 });
+  try {
+    await assert.rejects(request("/api/tasks"), (error: unknown) => {
+      assert.ok(error instanceof ApiError);
+      assert.equal(error.details, undefined);
+      return true;
+    });
+  } finally { globalThis.fetch = original; }
+});
+
 test("diagnostics bounds records and reports at most twenty events per minute", () => {
   let sent = 0;
   const diagnostics = new Diagnostics(() => { sent++; }, () => 0);

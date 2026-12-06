@@ -220,12 +220,14 @@ class GoalClosureTests(unittest.TestCase):
         snapshot['runs'][-1]['status']='succeeded'
         followup=resume_context(snapshot,workspace,{'id':'followup','operation':'chat','goalId':'goal'})
         self.assertTrue(followup['hasExecutionWork'])
+        self.assertFalse(followup['hasRelatedExecutionWork'])
         self.assertFalse(followup['pending'])
 
     def test_recovery_context_exposes_goal_closure_for_all_execution_kinds(self):
         snapshot,workspace,run=state(status='succeeded',kind='tool.json.parse')
         context=resume_context(snapshot,workspace,run)
         self.assertTrue(context['hasExecutionWork'])
+        self.assertTrue(context['hasRelatedExecutionWork'])
         self.assertEqual(context['goalStatus'],'active')
         snapshot['runs']=[];snapshot['nodeRuns']=[]
         self.assertFalse(resume_context(snapshot,workspace,{'id':'chat','operation':'chat','goalId':'goal'})['hasExecutionWork'])

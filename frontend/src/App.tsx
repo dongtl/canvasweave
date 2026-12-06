@@ -1479,7 +1479,7 @@ export function App() {
                     const active = item.run?.status === "queued" || item.run?.status === "running";
                     const stopped = item.run?.status === "interrupted";
                     const statusText = conversationStatusText(item);
-                    if (!item.text && !item.tools.length && !statusText && !item.skillReads?.length)
+                    if (!item.text && !item.tools.length && !statusText && !item.skillReads?.length && !item.preCompletionNote)
                         return null;
                     return <article className="assistant-message conversation-progress" key={entry.key}>
                     {item.text && <>
@@ -1502,6 +1502,10 @@ export function App() {
                       <ul className="tool-progress" aria-label={tr("Skill \u8BFB\u53D6\u8BB0\u5F55")}>
                         {item.skillReads.map(read => <li key={read.id}><small style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{translateSystemText(read.text)}</small></li>)}
                       </ul>
+                    </details>}
+                    {item.preCompletionNote && <details>
+                      <summary>{item.preCompletionNote.label}</summary>
+                      <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.preCompletionNote.text}</p>
                     </details>}
                     {statusText && <small className="subtle">{statusText}</small>}
                   </article>;

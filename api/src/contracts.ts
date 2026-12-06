@@ -69,7 +69,7 @@ export interface ConversationEvent {
   id: string; taskId: string; runId: string; sequence: number;
   type: 'text.delta' | 'tool.started' | 'tool.completed' | 'tool.failed' | 'canvas.focus' | 'status';
   text?: string; toolName?: string; toolCallId?: string; relatedRunId?: string; commandId?: string; nodeIds?: string[]; createdAt: string;
-  problem?: {code:string;message:string;submission:'not_sent'|'sent'|'unknown';scope:string};
+  problem?: {code:string;message:string;submission:'not_sent'|'sent'|'unknown';scope:string;details?:DeliveryScopeChangedDetails};
   resolvesToolCallIds?: string[];
   resolutionScope?:string;
   readAssets?:Array<{assetId:string;version?:number|string;sha256?:string;kind:'image'|'document'}>;
@@ -134,6 +134,11 @@ export interface ImageIdentity {assetId:string;version:number|string;sourceHash:
 export interface DeliveryAssignment {itemId:string;checkId:string;description:string;outputAssetIds?:string[];sourceAssetIds?:string[]}
 export interface DeliveryBatch {id:string;images:ImageIdentity[];assignments:DeliveryAssignment[]}
 export type DeliveryStatus = 'needs_plan'|'waiting_run'|'reviewing'|'needs_adjustment'|'not_checked'|'ready';
+export interface DeliveryScopeChangedDetails {
+  submission:'not_sent';currentStatus:'ready';requestedStatus:DeliveryStatus;
+  currentScopeHash:string;requestedScopeHash:string;changedFields:Array<'plan'|'acceptance'>;
+  nextAction:'retry_status_only_or_review_changed_scope';
+}
 export type DeliveryVerdict = 'passed'|'failed'|'not_checked';
 export type DeliveryReviewMode = 'full'|'missing_only';
 export interface DeliveryProvenance {sessionId:string;batchId:string}
@@ -174,7 +179,7 @@ export interface TaskEvent {id:string;taskId:string;sequence:number;type:string;
 export interface TaskWorkspace {goal:Goal|null;agentTasks:AgentTask[];entries:WorkspaceEntry[];events:TaskEvent[];semanticRevision:number;layoutRevision:number;delivery?:DeliveryReport}
 
 export type ActivityStatus='queued'|'running'|'reviewing'|'needs_input'|'needs_adjustment'|'not_checked'|'needs_verification'|'ready'|'needs_plan'|'succeeded'|'failed'|'interrupted';
-export interface ActivityIssue {id:string;code:string;message:string;state:'open'|'resolved'|'unconfirmed';submission:ExecutionFailure['submission'];phase?:'preflight'|'execution'|'review';runId?:string;nodeId?:string;toolCallId?:string;createdAt:string;resolution?:string;needsUserAction:boolean}
+export interface ActivityIssue {id:string;code:string;message:string;state:'open'|'resolved'|'unconfirmed';submission:ExecutionFailure['submission'];phase?:'preflight'|'execution'|'review';runId?:string;nodeId?:string;toolCallId?:string;createdAt:string;resolution?:string;needsUserAction:boolean;details?:DeliveryScopeChangedDetails}
 export interface ActivitySource {id?:string;assetId:string;version:number|string;filename:string;mimeType:string;url:string;role:'uploaded'|'read'|'text_input'|'image_input'|'unknown';outputAssetIds:string[];evidence:string;attemptId?:string;page?:number}
 export interface ActivityOutput {id:string;kind:'file'|'text';assetId?:string;value?:string;recordId?:string;version:number|string;filename:string;mimeType:string;url:string;nodeId?:string;itemId?:string;role?:'final'|'intermediate';nodePrompt?:string;missing:boolean;checks:Array<{description:string;verdict:DeliveryVerdict;findings:string[]}>}
 export interface ActivityStage {id:string;title:string;titleSource?:'system'|'plan';status:string;reason?:string;runIds:string[];nodeIds:string[];attempts:Array<{id:string;runId:string;nodeId:string;nodeType:string;status:string;startedAt:string;inputs:string;config:string;outputs:string}>}

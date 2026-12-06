@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from typing import Callable
 
@@ -10,7 +9,7 @@ import httpx
 from langchain_core.tools import ToolException, tool
 from langchain.tools import ToolRuntime
 
-from .business import api_error_code
+from .business import api_error_code, api_error_problem
 from .diagnostics import event, redact
 from .node_definitions import list_definitions
 from .tool_schemas import BindInputArgs, FlowValue, PatchOperation
@@ -18,10 +17,12 @@ from .v2 import build_patch, validate_executable_graph
 from .workflow_advisories import image_workflow_advisories
 from .canvas_content_tools import build_canvas_content_tools
 from .canvas_read_tools import build_canvas_read_tools
+from .execution_failure import execution_failure
 from .execution_preflight import inspect_execution_inputs
+from .image_model import UnknownSubmission
 
 
-_ACCEPTANCE_REJECTIONS = {
+_EXECUTION_VALIDATION_HINTS = {
     'ACCEPTANCE_REQUIRED': '先用 update_task_goal 保存验收清单，包含真实用户消息和各交付项。',
     'ACCEPTANCE_BINDING_REQUIRED': '用 read_delivery_status 读取当前交付项，再用 update_task_goal 保存图片节点的实际输出绑定。',
     'INVALID_ACCEPTANCE_BINDING': '检查独立交付项是否各用单独的单图节点，确认绑定字段、索引和实际来源图输入。',
@@ -30,6 +31,16 @@ _ACCEPTANCE_REJECTIONS = {
     'DELIVERY_NOT_READY': '尚未满足交付要求。用 read_delivery_status 查看缺项和正在运行的步骤。',
     'GOAL_STOPPED': '当前目标已停止或等待用户，不会提交执行。',
     'RUN_CANCELLED': '当前运行已取消，不会提交执行。',
+    'INVALID_RUN': '核对执行范围、节点、计划步骤和画布版本。',
+    'INVALID_REVISION': '调用 get_latest_task 读取画布版本。',
+    'INVALID_GRAPH': '读取并检查最新画布后再执行。',
+    'NODE_NOT_FOUND': '所选执行节点已不存在。调用 get_latest_task 选择当前节点。',
+    'TASK_NOT_FOUND': '当前项目已不可用。',
+    'MODEL_SNAPSHOT_REQUIRED': '原运行缺少模型选择记录，本次未提交。使用当前模型设置需要用户明确发起新任务。',
+    'RUN_FINISHED': '上级运行已结束。读取当前执行状态。',
+    'REVIEW_ONLY': '本轮只审阅已有成果。保留当前结果。',
+    'PLAN_STEP_NOT_FOUND': '读取当前目标的计划并核对执行步骤。',
+    'REVISION_CONFLICT': '画布版本已变化。调用 get_latest_task 读取最新版本。',
 }
 
 
@@ -397,30 +408,29 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
                                                  'expectedRevision': expected_revision,
                                                  **({'planStepId': step_id} if step_id else {})})
         except httpx.HTTPStatusError as exc:
-            code = api_error_code(exc)
-            if exc.response.status_code in {400, 409, 422} and code in _ACCEPTANCE_REJECTIONS:
-                raise ToolException(f'未提交 · {code} · {_ACCEPTANCE_REJECTIONS[code]}') from None
-            if exc.response.status_code in {400, 404, 422}:
-                event('tool.rejected', 'Run submission inputs rejected', level='warning',
-                      operation='run_nodes', status='invalid_input')
-                raise ToolException('未提交：执行目标或参数无效，可能已被修改。调用 get_latest_task、validate_workflow 核对单个节点 ID、范围和版本；保留原任务输入，不要盲目重提。') from None
-            if exc.response.status_code != 409:
+            status = exc.response.status_code
+            if status not in {400, 404, 409, 422}:
                 raise
-            if code == 'REVISION_CONFLICT':
-                raise ToolException(_reply('run_nodes', 'revision_conflict')) from None
-            if code == 'IDEMPOTENCY_CONFLICT':
-                event('tool.rejected', 'Run request identity conflict', level='warning',
-                      operation='run_nodes', status='idempotency_conflict')
-                raise ToolException('This tool call already submitted a different run. Read latest task runs; do not resubmit automatically.') from None
-            # An authoritative admission rejection can race our snapshot. Feed
-            # it back to the SDK; an unknown earlier dispatch remains a fence.
-            uncertain=code in {'EXECUTION_UNCONFIRMED','EDIT_UNRESOLVED'}
-            raise ToolException(json.dumps({'submitted':False,'status':'needs_verification' if uncertain else 'needs_adjustment',
-                'failures':[{'schemaVersion':1,'code':'EXECUTION_OUTCOME_UNCONFIRMED' if uncertain else 'EXECUTION_PRECHECK_FAILED',
-                             'category':'submission_unknown' if uncertain else 'input','phase':'validation',
-                             'submission':'unknown' if uncertain else 'not_sent','recovery':'verify' if uncertain else 'diagnose',
-                             'message':'Verify the previous execution before submission' if uncertain else 'Read current state and correct the rejected execution request'}],
-                'admissionCode':code if isinstance(code,str) and re.fullmatch(r'[A-Z0-9_]{1,64}',code) else 'ADMISSION_REJECTED'},ensure_ascii=False)) from None
+            code = api_error_code(exc)
+            hint = _EXECUTION_VALIDATION_HINTS.get(code)
+            if status == 404 and code == 'RUN_NOT_FOUND':
+                hint = '上级运行已不可用。读取最新任务状态。'
+            if hint or status in {400, 404, 422}:
+                if not hint:
+                    code = 'EXECUTION_PRECHECK_FAILED'
+                    hint = '调用 get_latest_task、validate_workflow 核对节点、范围和画布版本。'
+                problem = api_error_problem(exc, code=code, message=hint, submission='not_sent',
+                                            preserve_message=code in {'PLAN_STEP_NOT_FOUND', 'INVALID_REVISION'})
+                raise ToolException(json.dumps({'submitted': False, 'problem': problem,
+                    'instruction': '未提交。' + hint}, ensure_ascii=False)) from None
+            # A conflicting admission may refer to an earlier submission. Its
+            # outcome still needs verification before another execution request.
+            hint = '核实已有运行或请求结果，保留现有产物，暂不重复提交。'
+            problem = api_error_problem(exc, message=hint, submission='unknown')
+            failure = execution_failure(UnknownSubmission(hint), phase='validation')
+            raise ToolException(json.dumps({'submitted': False, 'status': 'needs_verification',
+                'admissionCode': problem['code'], 'failures': [failure], 'problem': problem,
+                'instruction': hint}, ensure_ascii=False)) from None
         run = submitted.get('run', submitted)
         return json.dumps({'runId': run['id'], 'status': run['status']}, ensure_ascii=False)
     run_nodes.handle_validation_error = _schema_reply('run_nodes')

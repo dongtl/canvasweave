@@ -6,6 +6,14 @@ from agent.runtime import AgentRuntime
 
 
 class ActivityEvidenceTests(unittest.TestCase):
+    def test_legacy_unsent_receipts_keep_deterministic_admission_codes(self):
+        tracker = ToolEvidenceTracker()
+        for code in ('MODEL_SNAPSHOT_REQUIRED', 'TASK_NOT_FOUND', 'INVALID_REVISION'):
+            with self.subTest(code=code):
+                receipt = {'submitted':False, 'code':code}
+                problem = tracker.failed('call', 'run_nodes', '', receipt)
+                self.assertEqual((problem['code'], problem['submission']), (code, 'not_sent'))
+
     def test_structured_input_diagnosis_has_known_submission_and_resolves_when_run_is_admitted(self):
         import json
         tracker=ToolEvidenceTracker();tracker.start({'id':'invalid','name':'run_nodes','args':{'scope':'all'}})

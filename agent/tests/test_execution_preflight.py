@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from langchain_core.tools import ToolException
 
+from agent.activity_evidence import ToolEvidenceTracker
 from agent.execution_preflight import inspect_execution_inputs
 from agent.canvas_tools import build_canvas_tools
 from test_v2 import node, edge, ref
@@ -26,6 +27,28 @@ def snapshot(count=20):
 
 
 class ExecutionPreflightTests(unittest.TestCase):
+    def test_typed_model_snapshot_rejection_is_not_an_uncertain_submission(self):
+        snap=snapshot(1)
+        class API:
+            def snapshot(self,_):return copy.deepcopy(snap)
+            def submit_run(self,*args,**kwargs):
+                request=httpx.Request('POST','http://synthetic/runs')
+                response=httpx.Response(409,request=request,json={'error':{'code':'MODEL_SNAPSHOT_REQUIRED',
+                    'message':'private upstream body'}})
+                response.raise_for_status()
+        tools={t.name:t for t in build_canvas_tools(API(),'task','parent',lambda _:None,lambda:None,image_model_id=MODEL)}
+        with self.assertRaises(ToolException) as caught:
+            tools['run_nodes'].func(3,SimpleNamespace(tool_call_id='no-snapshot'))
+        receipt=json.loads(str(caught.exception))
+        self.assertFalse(receipt['submitted'])
+        self.assertEqual(receipt['problem']['submission'],'not_sent')
+        self.assertNotIn('private upstream body',str(caught.exception))
+        self.assertFalse(any(f['recovery']=='verify' for f in receipt.get('failures',[])))
+        tracker=ToolEvidenceTracker()
+        tracker.start({'id':'no-snapshot','name':'run_nodes'})
+        problem=tracker.finish('no-snapshot','run_nodes',str(caught.exception),error=True)['problem']
+        self.assertEqual((problem['code'],problem['submission']),('MODEL_SNAPSHOT_REQUIRED','not_sent'))
+
     def test_admission_race_with_unknown_dispatch_returns_feedback_instead_of_aborting_sdk(self):
         snap=snapshot(1)
         class API:
@@ -39,6 +62,11 @@ class ExecutionPreflightTests(unittest.TestCase):
         data=json.loads(str(caught.exception))
         self.assertFalse(data['submitted'])
         self.assertEqual(data['failures'][0]['recovery'],'verify')
+        tracker = ToolEvidenceTracker()
+        tracker.start({'id': 'racing', 'name': 'run_nodes'})
+        evidence = tracker.finish('racing', 'run_nodes', str(caught.exception), error=True)
+        self.assertEqual(evidence['problem']['code'], 'EXECUTION_UNCONFIRMED')
+        self.assertEqual(evidence['problem']['submission'], 'unknown')
 
     def test_resolved_upstream_cardinality_is_reported_without_a_model_call(self):
         result=inspect_execution_inputs(snapshot(),image_model_name=MODEL)

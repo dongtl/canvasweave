@@ -11,7 +11,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.tools import ToolException, tool
 from pydantic import BaseModel, ConfigDict, Field
 
-from .business import api_error_code
+from .business import api_error_code, api_error_problem
 
 
 class _AcceptanceFields(BaseModel):
@@ -76,35 +76,43 @@ _DELIVERY_HINTS = {
     'ACCEPTANCE_REVISION_CONFLICT': '验收版本已变化。读取当前清单，再基于最新版本提交变更。',
     'ACCEPTANCE_AUTHORITY_REQUIRED': '修改验收要求需要当前真实用户对话和来源消息。接续运行只能补未绑定项。',
     'DELIVERY_NOT_READY': '交付尚未验收通过。调用 read_delivery_status 读取具体未完成项。',
+    'DELIVERY_SCOPE_CHANGED': '原范围已有验收结果。只保存目标状态时省略计划和验收。确需改变范围时，审阅更新后的范围。',
     'DELIVERY_USER_REVIEW_REQUIRED': '重新审阅只能由最新的真实用户对话发起。',
     'DELIVERY_REQUIREMENTS_CHANGED': '用户要求已更新。读取当前报告，当前用户确认时才重新审阅。',
     'DELIVERY_SESSION_STALE': '审阅范围已变化。调用 read_delivery_status 读取当前范围。',
     'GOAL_AUTHORITY_REQUIRED': '专家不能直接完成主目标，请交给协调对话。',
     'GOAL_STOPPED': '目标已停止、等待用户或被替换。读取当前目标状态。',
+    'GOAL_NOT_READY': '读取当前目标、计划和待答问题，等待未结束的工作。',
+    'INVALID_PLAN': '读取当前画布和实际计划后修正。',
+    'INVALID_GOAL': '核对目标更新参数。',
+    'RUN_CANCELLED': '本次运行已取消。读取当前目标状态。',
+    'RUN_FINISHED': '本次运行已结束。读取当前目标状态。',
+    'RUN_NOT_FOUND': '上级运行已不可用。读取当前目标状态。',
+    'QUESTION_PENDING': '当前仍有待答问题。读取当前目标并等待答复。',
+    'QUESTION_CLOSED': '问题已关闭。读取当前目标和待答问题。',
 }
+_UNSENT_GOAL_UPDATES = {'DELIVERY_SCOPE_CHANGED', 'DELIVERY_NOT_READY', 'GOAL_NOT_READY', 'GOAL_STOPPED',
+                        'RUN_CANCELLED', 'RUN_FINISHED', 'GOAL_AUTHORITY_REQUIRED', 'DELIVERY_REVIEW_ONLY',
+                        'GOAL_REQUIREMENT_IMMUTABLE', 'INVALID_GOAL', 'INVALID_PLAN', 'INVALID_ACCEPTANCE',
+                        'ACCEPTANCE_AUTHORITY_REQUIRED', 'ACCEPTANCE_REVISION_CONFLICT', 'RUN_NOT_FOUND'}
 
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _call(action):
+def _call(action, *, goal_update=False):
     try:
         return action()
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code not in {400, 404, 409, 422, 429}:
             raise
         code = api_error_code(exc)
-        if code in _DELIVERY_HINTS:
-            raise ToolException(f'{code} · {_DELIVERY_HINTS[code]}') from None
-        try:
-            error = exc.response.json().get('error', {})
-        except (ValueError, AttributeError):
-            error = {}
-        if error.get('code') in {'GOAL_NOT_READY', 'INVALID_PLAN', 'QUESTION_PENDING', 'QUESTION_CLOSED'}:
-            raise ToolException(str(error.get('message', '任务状态已变化')) + '。用 list_agent_tasks 读取目标、计划和待答问题后继续。') from None
-        # These are platform validation errors. Do not echo arbitrary provider bodies.
-        raise ToolException('任务状态或输入已变化，请读取最新任务后调整；本次操作没有被接受。') from None
+        hint = _DELIVERY_HINTS.get(code, '任务状态或输入已变化，请读取最新任务后调整。')
+        problem = api_error_problem(exc, message=hint,
+            submission='not_sent' if goal_update and code in _UNSENT_GOAL_UPDATES else 'unknown',
+            preserve_message=code in {'DELIVERY_SCOPE_CHANGED', 'GOAL_NOT_READY', 'INVALID_PLAN', 'QUESTION_PENDING', 'QUESTION_CLOSED'})
+        raise ToolException(_json({'problem': problem, 'instruction': hint})) from None
 
 
 def build_team_tools(api, task_id: str, run_id: str, catalog,
@@ -186,7 +194,7 @@ def build_team_tools(api, task_id: str, run_id: str, catalog,
         if constraints is not None: payload['constraints'] = constraints
         if acceptance is not None: payload['acceptance'] = acceptance.model_dump(exclude_none=True)
         if continued_from_goal_id: payload['continuedFromGoalId'] = continued_from_goal_id
-        return _json(_call(lambda: api.update_goal(task_id, payload)))
+        return _json(_call(lambda: api.update_goal(task_id, payload), goal_update=True))
 
     @tool
     def read_delivery_status(goal_id: str = '') -> str:

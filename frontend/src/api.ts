@@ -16,11 +16,13 @@ export class ApiError extends Error {
     status: number;
     code: string;
     requestId?: string;
-    constructor(status: number, code: string, message: string, requestId?: string) {
+    details?: Record<string, unknown>;
+    constructor(status: number, code: string, message: string, requestId?: string, details?: Record<string, unknown>) {
         super(message);
         this.status = status;
         this.code = code;
         this.requestId = requestId;
+        this.details = details;
     }
 }
 function newRequestId(): string {
@@ -88,7 +90,10 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
             status: response.status,
             durationMs: Math.round(performance.now() - started),
         });
-        throw new ApiError(response.status, code, message, requestId);
+        const details = fields.details && typeof fields.details === "object" && !Array.isArray(fields.details)
+            ? fields.details as Record<string, unknown>
+            : undefined;
+        throw new ApiError(response.status, code, message, requestId, details);
     }
     return response.json() as Promise<T>;
 }

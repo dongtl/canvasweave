@@ -1,11 +1,11 @@
 import type {Db} from './database.js';
-import type {Asset,ConversationEvent,Goal,NodeRun,Run,Task,ActivityList,ActivitySummary} from './contracts.js';
+import type {Asset,ConversationEvent,Task,ActivityList,ActivitySummary} from './contracts.js';
 import {ApiError} from './domain.js';
 import {readWorkspace} from './workspace.js';
 import {deriveDeliveryReport,goalImageWorkRequired} from './delivery.js';
 import {sessionView} from './delivery-store.js';
 import {activityGroups,projectActivity,redactDiagnostic,type ActivityData} from './activity.js';
-import {loadNodeRecords} from './node-records.js';
+import {loadNodeRecords,loadRunEvidence} from './node-records.js';
 
 export interface ActivityQuery {status?:string;query?:string;cursor?:string;limit?:number}
 export async function loadActivityData(db:Db,taskId:string):Promise<ActivityData> {
@@ -13,11 +13,9 @@ export async function loadActivityData(db:Db,taskId:string):Promise<ActivityData
   if(!row)throw new ApiError(404,'TASK_NOT_FOUND','项目不存在');
   const task:Task=JSON.parse(row.body);const workspace=await readWorkspace(db,taskId);
   const goals=[...new Map([...workspace.goals,...(workspace.goal?[workspace.goal]:[])].map(g=>[g.id,g])).values()];
-  const rows=await db.many(`SELECT body,status,input_snapshot FROM ${db.table('media_workflow_runs')} WHERE task_id=? ORDER BY created_at,rowid`,[taskId]);
-  const runs:Run[]=rows.map(r=>({...JSON.parse(r.body),status:r.status}));
-  const captured=new Map(rows.map((r,i)=>[runs[i].id,JSON.parse(r.input_snapshot).task.graph]));
+  const {runs,captured}=await loadRunEvidence(db,taskId);
   const assets:Asset[]=(await db.many(`SELECT body FROM ${db.table('media_workflow_assets')} WHERE task_id=?`,[taskId])).map(r=>JSON.parse(r.body));
-  const records=await loadNodeRecords(db,task);
+  const records=await loadNodeRecords(db,task,runs,{captured,workspace});
   const events:ConversationEvent[]=(await db.many(`SELECT body FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=? ORDER BY sequence`,[taskId])).map(r=>JSON.parse(r.body));
   const reports=Object.fromEntries(goals.map(goal=>[goal.id,deriveDeliveryReport({task,goal,goals,runs,assets,records,captured,semanticRevision:workspace.semanticRevision,sessions:(workspace.deliverySessions??[]).map(sessionView),
     imageRequired:goalImageWorkRequired(task,goal,goals,runs,captured,workspace.events)})]));
@@ -53,7 +51,7 @@ export async function activityDetail(db:Db,taskId:string,id:string) {
 }
 export async function activityDiagnostics(db:Db,taskId:string,id:string,query:ActivityQuery={}) {
   const limit=pageLimit(query);const cursor=decodeCursor(query.cursor);const activity=await activityDetail(db,taskId,id);
-  const entries=[...activity.issues.map(i=>({id:i.id,createdAt:i.createdAt,type:i.code,message:redactDiagnostic(i.message),runId:i.runId,submission:i.submission,state:i.state})),
+  const entries=[...activity.issues.map(i=>({id:i.id,createdAt:i.createdAt,type:i.code,message:redactDiagnostic(i.message),runId:i.runId,submission:i.submission,state:i.state,...(i.details?{details:i.details}:{})})),
     ...activity.runs.map(r=>({id:'run:'+r.id,createdAt:r.updatedAt,type:r.operation+'.'+r.status,message:redactDiagnostic(r.error??'已记录执行状态'),runId:r.id}))]
     .sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id))
     .filter(e=>!cursor||e.createdAt<cursor[0]||(e.createdAt===cursor[0]&&e.id<cursor[1]));

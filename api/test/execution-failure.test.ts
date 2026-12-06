@@ -10,10 +10,28 @@ const failure={schemaVersion:1,code:'INVALID_INPUT',category:'input',phase:'vali
 const record={id:'record',runId:'run',taskId:'task',nodeId:'image',nodeType:'image.generate',definitionVersion:1,status:'failed',inputs:{},startedAt:'2026-12-05T00:00:00.000Z'};
 
 test('typed preflight diagnosis crosses the actual activity event boundary',()=>{
-  for(const code of ['INPUT_VALIDATION_FAILED','EXECUTION_DEPENDENCY_UNAVAILABLE','EXECUTION_PRECHECK_FAILED']) {
+  for(const code of ['INPUT_VALIDATION_FAILED','EXECUTION_DEPENDENCY_UNAVAILABLE','EXECUTION_PRECHECK_FAILED','MODEL_SNAPSHOT_REQUIRED','TASK_NOT_FOUND','INVALID_REVISION']) {
     const event={id:'diagnosis',type:'tool.failed',toolName:'run_nodes',toolCallId:'check',problem:{code,message:'Validation failed before submission',submission:'not_sent',scope:'a'.repeat(64)}};
     assert.equal(validateConversationEvent(event).problem?.submission,'not_sent');
   }
+});
+
+test('the activity event log restores typed pre-admission rejections without implying a submission',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'admission-evidence-'));
+  const app=await createApp({databasePath:join(directory,'db'),storagePath:join(directory,'files'),internalToken:'admission-test',workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(directory,{recursive:true,force:true});});
+  const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'Read admission evidence'}})).json();
+  const {run}=await app.store.admitChat(task.id,{message:'Continue',requestId:'start'});
+  const codes=['MODEL_SNAPSHOT_REQUIRED','TASK_NOT_FOUND','INVALID_REVISION'];
+  for(const code of codes){
+    const response=await app.inject({method:'POST',url:`/internal/tasks/${task.id}/runs/${run.id}/events`,
+      headers:{'x-internal-token':'admission-test'},payload:{id:code,type:'tool.failed',toolName:'run_nodes',toolCallId:code,
+        problem:{code,message:'Rejected before admission',submission:'not_sent',scope:'c'.repeat(64)}}});
+    assert.equal(response.statusCode,200,response.body);
+  }
+  const result=await app.inject({method:'GET',url:`/api/tasks/${task.id}/conversation-events`});
+  assert.equal(result.statusCode,200,result.body);
+  assert.deepEqual(result.json().events.map((event:any)=>[event.problem.code,event.problem.submission]),codes.map(code=>[code,'not_sent']));
 });
 
 test('explicit review cannot rewrite goal constraints or plan through the API',async t=>{
