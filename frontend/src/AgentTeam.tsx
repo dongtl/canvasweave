@@ -6,7 +6,7 @@ import { agentRoleLabel, agentStatusLabel, currentGoalTasks, deliveryPresentatio
 import type { ConversationProgress } from "./conversation";
 import type { GoalStep } from "./generated/contracts";
 import { conversationStatusText, toolLabel } from "./conversation";
-export function AgentTeam({ workspace, progress, onStopGoal, onControl, onLocate, onShowRun, onAnswer, statusLabel }: {
+export function AgentTeam({ workspace, progress, onStopGoal, onControl, onLocate, onShowRun, statusLabel }: {
     statusLabel?: string;
     workspace: AgentWorkspace;
     progress: ConversationProgress[];
@@ -14,7 +14,6 @@ export function AgentTeam({ workspace, progress, onStopGoal, onControl, onLocate
     onControl: (id: string, action: "steer" | "cancel", message?: string) => Promise<void>;
     onLocate?(nodeIds: string[]): void;
     onShowRun?(runId: string): void;
-    onAnswer?(text: string, nodeIds: string[], questionId: string): void;
 }) {
     useLocale();
     const [pending, setPending] = useState("");
@@ -36,7 +35,6 @@ export function AgentTeam({ workspace, progress, onStopGoal, onControl, onLocate
     const delivery = (imageWork || goal.acceptance) ? deliveryPresentation(workspace.delivery, goal.id) : undefined;
     const staleCompletion = delivery && workspace.delivery?.status !== "ready" && ["completed", "deliverable"].includes(goal.status);
     const steps = goal.plan.filter((step): step is GoalStep => !!step && typeof step === "object" && "id" in step && "title" in step);
-    const question = !["stopped", "completed"].includes(goal.status) ? goal.questions?.find(item => item.status === "open") : undefined;
     const current = tasks.find(item => item.status === "running") ?? tasks.find(item => item.status === "queued");
     async function act(key: string, action: () => Promise<void>) {
         setPending(key);
@@ -71,9 +69,6 @@ export function AgentTeam({ workspace, progress, onStopGoal, onControl, onLocate
       {!!step.nodeIds?.length && onLocate && <button type="button" onClick={() => onLocate(step.nodeIds)}>{tr("\u5B9A\u4F4D\u8282\u70B9")}</button>}
       {!!step.runIds?.length && onShowRun && <button type="button" onClick={() => onShowRun(step.runIds.at(-1)!)}>{tr("\u67E5\u770B\u6267\u884C")}</button>}
     </li>)}</ol></details> : plan && <p className="agent-plan"><b>{tr("\u8BA1\u5212")}</b> {plan}</p>}
-    {question && <section className="goal-question" aria-label={tr("\u5F85\u56DE\u7B54\u7684\u95EE\u9898")}><strong>{question.text}</strong><p className="subtle">{tr("\u76F4\u63A5\u5728\u4E0B\u65B9\u56DE\u7B54\uFF0C\u52A9\u624B\u4F1A\u7EE7\u7EED\u5F53\u524D\u76EE\u6807\u3002")}</p>
-      {question.options.map(option => <button type="button" key={option} onClick={() => onAnswer?.(option, question.nodeIds, question.id)}>{option}</button>)}
-    </section>}
     <details><summary>{tr("\u4E13\u5BB6\u56E2\u961F \u00B7 ")}{tasks.length}{tr(" \u9879")}{current ? ` · ${current.title} ${agentStatusLabel(current.status)}` : ""}</summary>
       {tasks.length ? <ul>{tasks.map(item => {
                 const activity = progress.filter(value => value.run?.agentTaskId === item.id);

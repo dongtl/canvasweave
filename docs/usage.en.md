@@ -144,6 +144,10 @@ Files, versions, and run records are stored locally. Selecting images, inspectin
 
 ## Continue after a failure
 
+Read the task summary in chat when a round ends. The assistant explains what was completed, where the results are saved, which checks remain incomplete, and whether it needs information from you. The header keeps a short overview; **View summary** switches to the matching conversation. Older tasks without a saved summary show a clearly labelled read-only task record in chat.
+
+Recovered errors remain in processing history instead of appearing as current to-dos. An incomplete internal check record does not mean you failed to upload a file. When material, configuration or a decision is actually missing, the assistant explains what it needs and why. Viewing summaries or history does not call a model or generate new images.
+
 Conversation tasks return input and local-processing failures to the assistant with their phase, affected node and saved results. The assistant can use existing tools and diagnostic specialists to correct inputs or plans within your original goal, validate, continue and verify the actual outputs. Successful results are reused when inputs and versions match. Recovery does not delete materials, take the first few images, weaken acceptance criteria or switch models to hide an error.
 
 Reviews also receive the original graph, current graph and actual execution records to check process requirements. A correct image does not prove that a requested processing step occurred. A long text value represented only by its length and hash is not supplied content and cannot support a content-verification claim.

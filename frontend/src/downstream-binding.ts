@@ -55,7 +55,20 @@ function observedOutput(snapshot:Snapshot,node:WorkflowNode,output:string,histor
 }
 export function downstreamReady(snapshot:Snapshot,source:DownstreamSource,output:string):boolean {
   const node=snapshot.task.graph.nodes.find(n=>n.id===source.nodeId);
-  return !!node&&!sourceContextError(snapshot,source)&&!!observedOutput(snapshot,node,output);
+  if(!node||sourceContextError(snapshot,source))return false;
+  if(observedOutput(snapshot,node,output))return true;
+  // A confirmed replacement pins this image position even when its producer's old result is stale.
+  // It does not make the rest of that producer's output reusable.
+  const image=source.contentId?snapshot.canvasImages?.find(i=>i.id===source.contentId&&i.nodeId===node.id&&i.output===output):undefined;
+  const selection=image&&snapshot.task.imageSelections?.[image.id];
+  const row=records(snapshot,node)[0];
+  if(!image||!selection||selection.selectionRevision<=0||row?.status!=='succeeded')return false;
+  const original=row.outputs?.[output];
+  const previous=Array.isArray(original)?original[image.index]:image.index===0?original:undefined;
+  const current=asset(snapshot,{assetId:image.current.assetId});
+  return !!asset(snapshot,previous)?.mimeType.startsWith('image/')&&!!current?.mimeType.startsWith('image/')&&
+    selection.current.assetId===image.current.assetId&&selection.current.version===image.current.assetVersion&&
+    current.version===image.current.assetVersion;
 }
 function asset(snapshot:Snapshot,value:unknown){
   return value&&typeof value==='object'&&!Array.isArray(value)&&'assetId' in value?snapshot.assets.find(a=>a.id===value.assetId&&a.taskId===snapshot.task.id):undefined;

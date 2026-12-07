@@ -1,13 +1,16 @@
 """Observations for the existing SDK coordinator, not a second agent runtime."""
 from __future__ import annotations
 
+import httpx
+
 from .execution_failure import normalize_execution_failure, execution_failure
 from .runtime_control import RunInterrupted
+from .task_report import saved_outputs
 
 _PAID = {'llm', 'image.generate', 'image.edit'}
 
 
-def resume_context(snapshot, workspace, run):
+def resume_context(snapshot, workspace, run, *, activity_reader=None):
     goal = workspace.get('goal') or {}
     if run.get('goalId') and (goal.get('id') != run['goalId'] or goal.get('status') == 'stopped'):
         raise RunInterrupted('The goal was stopped or replaced. Existing results are preserved.' if run.get('locale') == 'en'
@@ -23,30 +26,45 @@ def resume_context(snapshot, workspace, run):
         if children <= related: break
         related.update(children)
     related_work = [row for row in runs if row['id'] in related and row.get('operation') in {'execute','generate','delegate','export'}]
-    outcomes = [row for row in related_work if row.get('operation') != 'export']
     records = [row for row in snapshot.get('nodeRuns', []) if row.get('runId') in related]
-    latest = {row.get('nodeId'):row for row in records if row.get('nodeId')}
-    failures, unknown = [], set()
+    resolved = set()
+    task_id = (snapshot.get('task') or {}).get('id') or run.get('taskId')
+    if activity_reader and task_id and goal.get('id') and any(row.get('status') == 'failed' for row in [*records,*related_work]):
+        try:
+            activity = activity_reader(task_id, goal['id'])
+        except httpx.HTTPError:
+            activity = None  # Without an authoritative resolution, retain the original failure.
+        if isinstance(activity,dict) and activity.get('goalId') == goal['id']:
+            resolved = {(issue.get('id'),issue.get('runId')) for issue in activity.get('issues', [])
+                        if issue.get('state') == 'resolved'}
+    failures, unknown, uncertain_records = [], set(), set()
+    recovered_attempts = 0
     for row in records:
         if row.get('status')=='running':continue
         problem=normalize_execution_failure(row)
         if not problem:continue
-        newer = latest.get(row.get('nodeId')) or {}
-        if problem['recovery']!='verify' and newer.get('status')=='succeeded' and not newer.get('stale'):
+        if problem['recovery'] != 'verify' and (row.get('id'), row.get('runId')) in resolved:
+            recovered_attempts += 1
             continue
         paid = row.get('nodeType') in _PAID
         if row.get('nodeId'): problem = {**problem,'nodeId':row['nodeId']}
         failures.append(problem)
+        if problem['recovery'] == 'verify':
+            uncertain_records.add(row.get('runId'))
         if paid and row.get('nodeId') and (row.get('status') == 'unknown' or problem['recovery'] == 'verify'):
             unknown.add(row['nodeId'])
     recorded_runs = {row.get('runId') for row in records if row.get('status') in {'failed','unknown'}}
     nodes={node['id']:node for node in snapshot.get('task',{}).get('graph',{}).get('nodes',[])}
-    for row in outcomes:
+    for row in related_work:
         if row.get('status') not in {'failed','unknown'}: continue
-        if row['id'] in recorded_runs and not row.get('dispatchUnconfirmed'):continue
+        if (row['id'] in recorded_runs and not row.get('dispatchUnconfirmed')
+                and (row['status'] != 'unknown' or row['id'] in uncertain_records)):continue
         paid_ids=[ident for ident in row.get('imageNodeIds') or [] if nodes.get(ident,{}).get('type') in _PAID or ident not in nodes]
         problem=normalize_execution_failure(row,paid=bool(paid_ids))
         if problem:
+            if problem['recovery'] != 'verify' and (row['id'], row['id']) in resolved:
+                recovered_attempts += 1
+                continue
             failures.append(problem)
             if problem['recovery']=='verify':unknown.update(paid_ids)
     # Include active work for the same goal, even if a different child woke us.
@@ -57,6 +75,9 @@ def resume_context(snapshot, workspace, run):
     return {'mode':mode,'goalId':goal.get('id'),'goalStatus':goal.get('status'),
             'hasExecutionWork':any(row.get('operation') in {'execute','generate','delegate','export'} for row in runs),
             'hasRelatedExecutionWork':bool(related_work),
+            'savedOutputs':saved_outputs(snapshot, related), 'recoveredAttempts': recovered_attempts,
+            'summaryRevision': [workspace.get('semanticRevision'), snapshot.get('task', {}).get('revision'),
+                next((m.get('id') for m in reversed(snapshot.get('task', {}).get('messages', [])) if m.get('role')=='user'), None)],
             'triggerRunIds':sorted(triggers),
             'failures':failures,'unknownNodeIds':sorted(unknown),
             'successfulNodeIds':sorted({row['nodeId'] for row in records if row.get('status')=='succeeded' and not row.get('stale')}),

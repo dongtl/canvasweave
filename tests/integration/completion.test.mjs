@@ -71,9 +71,13 @@ test('reviewed completion survives rejected plan mutation and reopened native co
   });
   assert.match(String(result),/COMPLETION_HARNESS_INTEGRATION_OK/);
   const history=await call('GET',path+'/conversation-events');
-  const notes=history.events.filter(event=>event.toolName==='delivery.pre_completion_note');
-  assert.equal(notes.length,1);
-  assert.match(notes[0].text,/Before completion.*\nThe existing image is preserved\. The goal remains open\./);
+  const summaries=history.events.filter(event=>event.toolName==='delivery.task_summary');
+  assert.equal(summaries.length,1);
+  assert.equal(summaries[0].runId,resume.id);
+  assert.equal(summaries[0].summaryEvidence.goalId,resume.goalId);
+  assert.match(summaries[0].summaryEvidence.signature,/^[a-f0-9]{64}$/);
+  const savedSummary=(await app.store.getTask(task.id)).messages.filter(message=>message.role==='assistant'&&message.runId===resume.id).at(-1);
+  assert.equal(savedSummary.text,'The image is saved on the canvas. The checks are complete; you can continue editing it.');
   assert(!history.events.some(event=>event.type==='text.delta'&&event.text.includes('The goal remains open.')));
   await app.store.finishRun(resume.id,'succeeded');
   const after=await app.store.projectSnapshot(task.id);
@@ -83,6 +87,7 @@ test('reviewed completion survives rejected plan mutation and reopened native co
   assert.equal(workspace.goal.status,'completed');
   const activity=await app.store.activityDetail(task.id,'goal:'+resume.goalId);
   assert.equal(activity.status,'succeeded');assert.equal(activity.unresolvedSubmission,false);
+  assert.equal(summaries[0].summaryEvidence.signature,activity.reportSignature,'normal coordinator finalization must not stale its summary');
   const context=await call('GET',path+'/canvas-context?includeDetails=true');
   assert.equal(context.control.goal.plan[0].status,'succeeded');
 });

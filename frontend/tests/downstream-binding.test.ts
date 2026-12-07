@@ -120,3 +120,52 @@ test('补充提示词保留原输出引用和其他节点输入',()=>{
   const choice=downstreamChoices(snapshot(node('text.template')),{nodeId:'source'},gen,[template,gen])[0];const base=next();const bound=applyDownstream(base,choice,undefined,'更简洁');
   assert.deepEqual(bound.data.inputsValues?.prompt,{type:'template',content:'{{source.text}}\n更简洁'});assert.deepEqual(bound.data.inputsValues?.other,base.data.inputsValues?.other);assert.equal(base.data.inputsValues?.prompt,undefined);
 });
+
+function selectedStaleResult(array=true){
+  const current={id:'b',assetId:'b',assetVersion:8,version:2,origin:'upload',createdAt:'2026-12-07T00:00:00Z'} as const;
+  const image={id:'slot',nodeId:'source',output:'value',index:0,current,versions:[current]} as unknown as CanvasImageView;
+  const s=observed(array?[{assetId:'a',version:7}]:{assetId:'a',version:7},'output',[image]);
+  s.assets[0].version=7;s.assets[1].version=8;
+  s.nodeRuns[0].stale=true;
+  s.task.imageSelections={slot:{baseline:{assetId:'a',version:7},current:{assetId:'b',version:8},history:[current],selectionRevision:1}};
+  return s;
+}
+
+test('明确选用的替换图片可从旧结果的精确位置继续，整个旧列表仍须更新',()=>{
+  for(const array of [false,true]){
+    const s=selectedStaleResult(array),source=captureDownstream(s,'source','slot');
+    assert.equal(downstreamReady(s,source,'value'),true);
+    assert.equal(downstreamReady(s,captureDownstream(s,'source'),'value'),false);
+    assert.equal(downstreamReady(s,source,'missing'),false);
+    const choice=downstreamChoices(s,source,layout,[out,layout])[0];
+    assert.deepEqual(applyDownstream(next(),choice).data.inputsValues?.image,{type:'ref',content:['source','value',...(array?['0']:[])]});
+  }
+});
+
+test('旧结果的选用覆盖不放行未确认、来源变化、缺失素材或未完成的运行',()=>{
+  const changes:Array<[string,(s:Snapshot)=>void]>=[
+    ['unselected',s=>{delete s.task.imageSelections;}],
+    ['automatic selection',s=>{s.task.imageSelections!.slot.selectionRevision=0;}],
+    ['invalid selection revision',s=>{s.task.imageSelections!.slot.selectionRevision=-1;}],
+    ['different selected asset',s=>{s.task.imageSelections!.slot.current.assetId='a';}],
+    ['different selected version',s=>{s.task.imageSelections!.slot.current.version=99;}],
+    ['different actual version',s=>{s.assets[1].version=99;}],
+    ['missing selected file',s=>{s.assets=s.assets.filter(a=>a.id!=='b');}],
+    ['selected file is not an image',s=>{s.assets[1].mimeType='application/pdf';}],
+    ['missing original file',s=>{s.assets=s.assets.filter(a=>a.id!=='a');}],
+    ['original output is not an image',s=>{s.assets[0].mimeType='application/pdf';}],
+    ['missing original output',s=>{s.nodeRuns[0].outputs={};}],
+    ['vanished original slot',s=>{s.nodeRuns[0].outputs={value:[]};}],
+    ['non-image original slot',s=>{s.nodeRuns[0].outputs={value:[{message:'not an image'}]};}],
+    ['missing execution',s=>{s.nodeRuns=[];}],
+    ['newer pending execution',s=>{s.nodeRuns.push({...s.nodeRuns[0],id:'newer',status:'unknown',startedAt:'2026-12-07T00:00:00Z'});}],
+    ...(['running','unknown','failed','skipped'] as const).map(status=>[status,(s:Snapshot)=>{s.nodeRuns[0].status=status;}] as [string,(s:Snapshot)=>void]),
+    ['changed source',s=>{s.task.graph.nodes[0].data.config={changed:true};}],
+    ['changed picture',s=>{s.canvasImages[0].current={...s.canvasImages[0].current,assetId:'a'};}],
+    ['removed slot',s=>{s.canvasImages=[];}],
+  ];
+  for(const [name,change] of changes){
+    const s=selectedStaleResult(),source=captureDownstream(s,'source','slot');change(s);
+    assert.equal(downstreamReady(s,source,'value'),false,name);
+  }
+});

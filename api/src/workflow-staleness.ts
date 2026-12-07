@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Workflow } from './contracts.js';
 
-function semanticAncestors(graph:Workflow,nodeId:string) {
+export function semanticAncestors(graph:Workflow,nodeId:string) {
   const included=new Set<string>();
   const visit=(id:string)=>{if(included.has(id))return;included.add(id);for(const edge of graph.edges)if(edge.targetNodeID===id)visit(edge.sourceNodeID);};
   visit(nodeId);

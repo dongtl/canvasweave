@@ -77,7 +77,8 @@ class DeliveryTests(unittest.TestCase):
             """Ask the review runtime to inspect existing images."""
             return {'status': 'not_checked'}
 
-        model = ScriptModel(replies=[call('request_delivery_review'), AIMessage(content='所有产物都验收通过')])
+        model = ScriptModel(replies=[call('request_delivery_review'), AIMessage(content='所有产物都验收通过'),
+                                     AIMessage(content='目前没有可供审阅的固定图像，已保存的版本先作为草稿。')])
         events = []
         report = {'status': 'not_checked', 'issues': [{'message': '当前没有可供审阅的固定图像。'}], 'items': []}
         answer = DeepConversation(model, MemorySaver()).respond(
@@ -85,7 +86,7 @@ class DeliveryTests(unittest.TestCase):
             events.append, lambda: None, delivery_report_context=lambda force=False: report if force else None)
         self.assertIn('草稿', answer)
         self.assertIn('没有可供审阅的固定图像', answer)
-        self.assertEqual(len(model._seen), 2)
+        self.assertEqual(len(model._seen), 3)
         self.assertEqual([event['text'] for event in events if event['type'] == 'text.delta'], [answer])
 
     def test_authoritative_explicit_review_blocks_parallel_delegation(self):

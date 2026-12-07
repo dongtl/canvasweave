@@ -1,5 +1,58 @@
 import {t as tr,getLocale,localizedRecord,translateSystemText} from './i18n.ts';
-import type { ConversationEvent, Message, Run } from "./generated/contracts";
+import type { ActivityDetail, ConversationEvent, Message, Run } from "./generated/contracts";
+
+const taskSummaryEvent = "delivery.task_summary";
+
+export function findTaskSummaryMessage(
+    projectId: string, activity: ActivityDetail, messages: Message[], events: ConversationEvent[],
+    snapshotRuns: Run[] = [], projectionIsCurrent = true,
+): Message | undefined {
+    const { goalId, reportSignature } = activity;
+    if (!projectionIsCurrent || !goalId || !reportSignature || activity.currentInputsChanged || ["queued", "running", "reviewing"].includes(activity.status))
+        return;
+    const belongsToActivity = (run: Run) => run.taskId === projectId && (!run.goalId || run.goalId === goalId);
+    const associated = new Map(activity.runs.filter(belongsToActivity).map(run => [run.id, run]));
+    for (const run of snapshotRuns) {
+        if (belongsToActivity(run) && (associated.has(run.id) || run.goalId === goalId))
+            associated.set(run.id, run);
+    }
+    const runs = [...associated.values()];
+    const latest = runs.filter(run => run.operation === "chat" || run.operation === "resume").sort((a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (latest?.status !== "succeeded" || runs.some(run => run.status === "queued" || run.status === "running"))
+        return;
+    if (!events.some(event => event.taskId === projectId && event.runId === latest.id && event.type === "status" &&
+        event.toolName === taskSummaryEvent && event.summaryEvidence?.goalId === goalId && event.summaryEvidence.signature === reportSignature))
+        return;
+    return messages.filter(message => message.role === "assistant" && message.runId === latest.id && message.text.trim()).at(-1);
+}
+
+export function taskRecordFacts(activity: ActivityDetail): string[] {
+    const saved = activity.outputs.filter(output => !output.missing).length;
+    const facts: string[] = [];
+    if (saved)
+        facts.push(saved === 1 ? tr("已保存一项成果，可在任务详情中查看。") : tr("已保存 {count} 项成果，可在任务详情中查看。", { count: saved }));
+    if (activity.outputs.some(output => output.missing))
+        facts.push(tr("部分成果文件已无法打开。"));
+    if (activity.currentInputsChanged)
+        facts.push(tr("当前画布输入已变化，这里显示的是先前保存的结果。"));
+    if (activity.unresolvedSubmission || activity.status === "needs_verification")
+        facts.push(tr("有一次请求的结果尚未核实。"));
+    else if (activity.status === "interrupted")
+        facts.push(tr("本轮处理已停止"));
+    else if (["queued", "running", "reviewing"].includes(activity.status))
+        facts.push(tr("任务仍在处理，可在任务详情查看进度。"));
+    else if (activity.status === "needs_input" && activity.openQuestions.length)
+        facts.push(tr("还有问题等待答复。"));
+    else if (activity.pendingIssueCount > 0)
+        facts.push(tr("任务详情中有需要你处理的事项。"));
+
+    if (activity.issues.some(issue => issue.state === "open" && !issue.needsUserAction && issue.code === "REFERENCE_COVERAGE_SOURCES_REQUIRED"))
+        facts.push(tr("参考资料的检查记录还不完整，无需重新上传已保存的资料。"));
+    else if (activity.status === "not_checked" || (activity.status === "needs_plan" && activity.delivery))
+        facts.push(tr("已有结果的检查记录还不完整。"));
+    return facts;
+}
 export interface CanvasFocus {
     nodeId: string;
     nodeIds?: string[];
@@ -80,7 +133,7 @@ export function conversationProgress(events: ConversationEvent[], messages: Mess
                     group.preCompletionNote.text += event.text.slice(separator + 1);
                 }
             }
-            else
+            else if (event.toolName !== taskSummaryEvent)
                 group.statusText = event.text;
         }
         if (event.type === "tool.started")

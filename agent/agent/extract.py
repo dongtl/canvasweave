@@ -221,6 +221,17 @@ def _docx_parts(z, body, relations, omissions):
             yield part, location, root, local_relations
 
 
+def _docx_paragraph_content(paragraph):
+    """Visit this paragraph's content; nested text-box paragraphs own their content."""
+    pending = list(reversed(paragraph))
+    while pending:
+        element = pending.pop()
+        if element.tag == _WORD + "p":
+            continue
+        yield element
+        pending.extend(reversed(element))
+
+
 def _docx(raw: bytes) -> Extraction:
     with _archive(raw) as z:
         entry = "word/document.xml"
@@ -236,11 +247,19 @@ def _docx(raw: bytes) -> Extraction:
                 index = len(blocks) + 1
                 if index > 5000:
                     raise ValueError("Too many document paragraphs")
-                block = {"index": index, "text": "".join(t.text or "" for t in para.iter(_WORD + "t"))}
+                text = []
+                for element in _docx_paragraph_content(para):
+                    if element.tag == _WORD + "t":
+                        text.append(element.text or "")
+                    elif element.tag == _WORD + "tab":
+                        text.append("\t")
+                    elif element.tag in (_WORD + "br", _WORD + "cr"):
+                        text.append("\n")
+                block = {"index": index, "text": "".join(text)}
                 if location != "paragraph":
                     block.update(locationType=location, sourcePart=part)
                 blocks.append(block)
-                for element in para.iter():
+                for element in _docx_paragraph_content(para):
                     relation_attribute = _DOCX_IMAGE_REFERENCES.get(element.tag)
                     if relation_attribute is None:
                         continue

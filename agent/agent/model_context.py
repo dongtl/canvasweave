@@ -67,11 +67,12 @@ class ModelContextMiddleware(SummarizationMiddleware):
     @property
     def name(self): return 'SummarizationMiddleware'
 
-    def __init__(self, model, backend, capabilities: ModelContext | None = None, emit=None, *, current_data=None, refresh_data=None):
+    def __init__(self, model, backend, capabilities: ModelContext | None = None, emit=None, *, current_data=None, refresh_data=None, standalone_request=None):
         self.capabilities = capabilities or ModelContext()
         self.emit = emit
         self.current_data = current_data
         self.refresh_data = refresh_data
+        self.standalone_request = standalone_request
         profile = getattr(model, 'profile', None) or {}
         # An SDK-recognized native model can supply its own total window.
         if self.capabilities.context_window_tokens is None and type(profile.get('max_input_tokens')) is int:
@@ -165,6 +166,10 @@ class ModelContextMiddleware(SummarizationMiddleware):
         return smallest
 
     def wrap_model_call(self, request, handler):
+        if self.standalone_request and self.standalone_request():
+            # The terminal middleware supplies its own bounded facts-only input.
+            # Keep full native history intact for the next interactive turn.
+            return handler(request)
         # Native counting, cutoff mapping, archive and overflow retries all see
         # this system input. No temporary message is inserted into SDK state.
         narrowed = False
@@ -218,6 +223,10 @@ class ModelContextMiddleware(SummarizationMiddleware):
         output = max([0, *[value for key in ('max_tokens', 'max_completion_tokens', 'max_output_tokens')
             if type(value := request.model_settings.get(key, getattr(request.model, key, None))) is int]])
         return self.capabilities.input_budget(output)
+
+    def fits_budget(self, request):
+        budget = self._input_budget(request)
+        return budget is None or self._count_tokens(request.messages, request.system_message, request.tools) <= budget
 
     def _offload_to_backend(self, backend, messages, session_id):
         path = super()._offload_to_backend(backend, messages, session_id)

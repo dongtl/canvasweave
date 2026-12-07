@@ -48,3 +48,102 @@ test('解决关联必须匹配实际提交，原因持久化时即脱敏，重�
   assert.equal(diagnostics.includes('secret'),false);assert.equal(diagnostics.includes('AAAA'),false);assert.equal(diagnostics.includes('private'),false);
   assert.equal((await app.store.listConversationEvents(task.id)).length,3);
 });
+
+test('attention filter includes a failed task even when there is no user action',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'activity-attention-'));
+  const app=await createApp({databasePath:join(dir,'db'),storagePath:join(dir,'files'),workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(dir,{recursive:true,force:true});});
+  const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'Project'}})).json();
+  const base=`/api/tasks/${task.id}`;
+  const run=(await app.inject({method:'POST',url:base+'/chat',payload:{message:'Summarize the project'}})).json().run;
+  assert(await app.store.claimRun(run.id));
+  await app.store.finishRun(run.id,'failed','Local processing failed');
+  const result=await app.inject({url:base+'/activities?status=attention'});
+  assert.equal(result.statusCode,200,result.body);
+  assert.deepEqual(result.json().activities.map(({status,pendingIssueCount}:{status:string;pendingIssueCount:number})=>({status,pendingIssueCount})),
+    [{status:'failed',pendingIssueCount:0}]);
+});
+
+test('current activity reports a project-wide dispatch fence until the original run reconciles',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'activity-dispatch-'));
+  const app=await createApp({databasePath:join(dir,'db'),storagePath:join(dir,'files'),internalToken:'local',workerEnabled:false});
+  t.after(async()=>{await app.close();await rm(dir,{recursive:true,force:true});});
+  const task=(await app.inject({method:'POST',url:'/api/tasks',payload:{requirement:'Project'}})).json();
+  const base=`/api/tasks/${task.id}`;
+  const chat=async(message:string)=>(await app.inject({method:'POST',url:base+'/chat',payload:{message}})).json().run;
+  const enqueue=async(id:string,parentRunId:string)=>{
+    const now=new Date().toISOString(),revision=(await app.store.getTask(task.id))!.revision;
+    return app.store.createInternalRun({id,taskId:task.id,operation:'execute',status:'queued',scope:'all',parentRunId,
+      inputRevision:revision,createdAt:now,updatedAt:now},id,revision);
+  };
+  const old=await chat('Start the first task');
+  assert(await app.store.claimRun(old.id));
+  const external=await enqueue('old-execution',old.id);
+  assert(await app.store.claimRun(external.id));
+  await app.store.finishRun(external.id,'unknown','Dispatch uncertain','dispatch_unconfirmed');
+  await app.store.stopGoal(task.id);
+  const current=await chat('Start a new task');
+  assert(await app.store.claimRun(current.id));
+  await assert.rejects(enqueue('new-execution',current.id),{code:'EXECUTION_UNCONFIRMED'});
+  for(const id of ['fence-first','fence-repeat']){
+    const event=await app.inject({method:'POST',url:`/internal/tasks/${task.id}/runs/${current.id}/events`,headers:{'x-internal-token':'local'},
+      payload:{id,type:'tool.failed',toolName:'run_nodes',toolCallId:id,problem:{code:'EXECUTION_UNCONFIRMED',
+        message:'An earlier dispatch must be verified',submission:'unknown',scope:executionEvidenceScope({scope:'all'})}}});
+    assert.equal(event.statusCode,200,event.body);
+  }
+  const detail=()=>app.store.activityDetail(task.id,'goal:'+current.goalId);
+  const fenced=await detail();
+  assert.equal(fenced.status,'needs_verification');
+  assert.equal(fenced.unresolvedSubmission,true);
+  assert.equal(fenced.pendingIssueCount,1);
+  assert.deepEqual(fenced.issues.filter(issue=>issue.needsUserAction).map(issue=>issue.code),['EXECUTION_UNCONFIRMED']);
+  assert.match(fenced.reportSignature!,/^[a-f0-9]{64}$/);
+  const marker=(id:string,signature:string,goalId=current.goalId,toolName='delivery.task_summary')=>app.inject({method:'POST',
+    url:`/internal/tasks/${task.id}/runs/${current.id}/events`,headers:{'x-internal-token':'local','accept-language':'en'},
+    payload:{id,type:'status',toolName,summaryEvidence:{goalId,signature}}});
+  assert.equal((await marker('bad-marker',fenced.reportSignature!,old.goalId)).json().error.code,'TASK_SUMMARY_STALE');
+  const recorded=await marker('summary',fenced.reportSignature!);
+  assert.equal(recorded.statusCode,200,recorded.body);
+  assert.deepEqual(recorded.json().summaryEvidence,{goalId:current.goalId,signature:fenced.reportSignature});
+  assert.equal((await detail()).reportSignature,fenced.reportSignature,'the summary marker does not change the facts');
+  assert.equal((await marker('wrong-tool',fenced.reportSignature!,current.goalId,'delivery.status')).statusCode,400);
+  const taskBefore=await app.store.getTask(task.id);
+  assert(await app.store.completeExecution(task.id,external.id,'succeeded'));
+  const during=await detail();
+  assert.equal(during.updatedAt,fenced.updatedAt);
+  assert.deepEqual(during.runs,fenced.runs);
+  assert.notEqual(during.reportSignature,fenced.reportSignature,'the earlier receipt changed the current goal facts');
+  assert.equal((await app.store.getTask(task.id))?.revision,taskBefore?.revision);
+  const saveSummary=(signature:string,text:string,operations:object[]=[],runId=current.id)=>app.inject({method:'POST',
+    url:`/internal/tasks/${task.id}/actions`,headers:{'x-internal-token':'local','accept-language':'en'},
+    payload:{expectedRevision:taskBefore!.revision,operations,message:{runId,text,refs:[]},
+      expectedSummaryEvidence:{goalId:current.goalId,signature}}});
+  const staleText=await saveSummary(fenced.reportSignature!,'The earlier request still needs verification.');
+  assert.equal(staleText.statusCode,409,staleText.body);
+  assert.equal(staleText.json().error.code,'TASK_SUMMARY_STALE');
+  const wrongOwner=await saveSummary(during.reportSignature!,'Wrong owner',[],old.id);
+  assert.equal(wrongOwner.statusCode,409,wrongOwner.body);
+  assert.equal(wrongOwner.json().error.code,'TASK_SUMMARY_STALE');
+  const mixed=await saveSummary(during.reportSignature!,'Guarded canvas edit',[
+    {type:'add_node',node:{id:'prohibited',type:'text.template',position:{x:0,y:0},data:{label:'Prohibited edit'}}},
+  ]);
+  assert.equal(mixed.statusCode,400,mixed.body);
+  assert.deepEqual(await app.store.getTask(task.id),taskBefore,'rejected summaries change neither text nor canvas');
+  const refreshed=await saveSummary(during.reportSignature!,'The earlier request has been reconciled.');
+  assert.equal(refreshed.statusCode,200,refreshed.body);
+  assert.equal(refreshed.json().messages.at(-1).text,'The earlier request has been reconciled.');
+  assert.deepEqual(refreshed.json().graph,taskBefore?.graph);
+  assert.equal((await detail()).reportSignature,during.reportSignature);
+  const stale=await marker('stale-marker',fenced.reportSignature!);
+  assert.equal(stale.statusCode,409,stale.body);
+  assert.equal(stale.json().error.code,'TASK_SUMMARY_STALE');
+  assert.match(stale.json().error.message,/changed/i);
+  assert.deepEqual((await app.store.listConversationEvents(task.id)).filter(event=>event.toolName==='delivery.task_summary').map(event=>event.id),['summary']);
+  await app.store.finishRun(current.id,'succeeded');
+  const reconciled=await detail();
+  assert.equal(reconciled.status,'needs_plan');
+  assert.equal(reconciled.unresolvedSubmission,false);
+  assert.equal(reconciled.pendingIssueCount,0);
+  assert.equal(reconciled.reportSignature,during.reportSignature,'normal coordinator finish does not invalidate a summary');
+  assert.equal(reconciled.issues.filter(issue=>issue.code==='EXECUTION_UNCONFIRMED').length,2);
+});

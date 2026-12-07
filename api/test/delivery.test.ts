@@ -189,6 +189,34 @@ test('a composite output-only check occurs once and its source check covers both
   }
 });
 
+test('only the platform finding for missing actual references carries system provenance',async t=>{
+  const {app,task,owner,post,report,acceptance,createExecution,makeOutput}=await setup(t,{produce:false,contract:false});
+  const checks=[{id:'source-coverage',kind:'visual',scope:'sources',description:'Compare actual source references'},
+    {id:'output',kind:'visual',scope:'output',description:'Inspect the output'}];
+  const item={...acceptance.items.find(item=>item.id==='rose')!,checks};
+  const contract={...acceptance,items:[item],bindings:acceptance.bindings.filter(binding=>binding.itemId===item.id)};
+  assert.equal((await post('goal',{parentRunId:owner.id,acceptance:contract})).statusCode,200);
+  const run=await createExecution({nodeId:'rose'});
+  await makeOutput(run.id,'rose');
+  await app.store.finishRun(run.id,'succeeded');
+  const {session}=(await post('delivery/sessions',{parentRunId:owner.id,requestKind:'user_review'})).json();
+  const batch=session.batches[0] as DeliveryBatch;
+  const text='至少一张交付图没有可核对的实际参考图';
+  const base={parentRunId:owner.id,batchId:batch.id};
+  const path=`delivery/sessions/${session.id}`;
+  assert.equal((await post(path+'/observations',{...base,images:batch.images})).statusCode,200);
+  assert.equal((await post(path+'/reviews',{...base,results:decisions(batch).map(result=>result.checkId==='output'?
+    {...result,findings:[text]}:result)})).statusCode,200);
+  const [sourceCheck,outputCheck]=(await report()).items[0].checks;
+  assert.equal(sourceCheck.verdict,'not_checked');
+  assert.equal(sourceCheck.systemFindingCode,'ACTUAL_REFERENCE_MISSING');
+  assert.equal(sourceCheck.findings.at(-1),text);
+  assert.equal(outputCheck.systemFindingCode,undefined);
+  assert.deepEqual(outputCheck.findings,[text]);
+  const activity=await app.store.activityDetail(task.id,'goal:'+owner.goalId);
+  assert.equal(activity.delivery?.items[0].checks[0].systemFindingCode,'ACTUAL_REFERENCE_MISSING');
+});
+
 test('a multi-output item checks each actual image when both appear in one comparison',async t=>{
   const {app,task,owner,post,report,edit,acceptance,createExecution,makeOutput}=await setup(t,{produce:false,contract:false});
   await edit([

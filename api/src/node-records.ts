@@ -13,6 +13,23 @@ export async function loadRunEvidence(db:Db,taskId:string) {
   return {runs,captured};
 }
 
+export async function unconfirmedDispatchRuns(db:Db,taskId:string) {
+  // Until the original execution reports back it may still reach any later node in its graph.
+  // Fresh edit commands also allocate fresh node IDs, so node ID alone cannot fence a duplicate.
+  return db.many(`SELECT r.id FROM ${db.table('media_workflow_runs')} r WHERE r.task_id=? AND r.status='unknown'
+    AND r.operation NOT IN ('chat','resume','delegate') AND (
+      NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_run_events')} e WHERE e.run_id=r.id AND e.status='unknown' AND e.reason='agent_completion')
+      OR (NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_run_events')} e WHERE e.run_id=r.id AND e.reason='provider_scope_identified')
+        AND NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_node_runs')} n WHERE n.run_id=r.id AND n.status IN ('running','unknown'))))`,[taskId]);
+}
+
+export async function markUnconfirmedDispatch(db:Db,taskId:string,runs:Run[]) {
+  const pending=runs.filter(run=>run.status==='unknown'&&!['chat','resume','delegate'].includes(run.operation));
+  if(!pending.length)return;
+  const unidentified=new Set((await unconfirmedDispatchRuns(db,taskId)).map(row=>String(row.id)));
+  for(const run of pending)run.dispatchUnconfirmed=unidentified.has(run.id);
+}
+
 /** Shared ordering/freshness boundary for delivery and activity projections. */
 async function graphRecords(db:Db,task:Task,capturedGraphs?:Map<string,Task['graph']>):Promise<NodeRun[]> {
   const rows=await db.many(`SELECT n.body,r.input_snapshot FROM ${db.table('media_workflow_node_runs')} n JOIN ${db.table('media_workflow_runs')} r ON r.id=n.run_id WHERE n.task_id=? ORDER BY n.started_at,n.rowid`,[task.id]);

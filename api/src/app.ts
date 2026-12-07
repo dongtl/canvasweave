@@ -6,7 +6,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import multipart from '@fastify/multipart';
 import { extname, basename } from 'node:path';
 import type { Asset, ConversationEvent, ExecuteRequest, ExecuteResponse, Run, Task, Workflow, WorkflowNode, WorkflowResource } from './contracts.js';
-import { ApiError, applyOperations, fail, makeMessage, nonempty, now, object, uuid, validateConversationEvent, validateGraph, validateNodeRun, validateRefs } from './domain.js';
+import { ApiError, applyOperations, fail, makeMessage, nonempty, now, object, uuid, validateConversationEvent, validateGraph, validateNodeRun, validateRefs, validateSummaryEvidence, type SummaryEvidence } from './domain.js';
 import { Store } from './store.js';
 import { LocalFileStore, type FileStore, type StorageLocation } from './files.js';
 import { logContext, scrubText, silentLogger, type AppLogger } from './logging.js';
@@ -54,6 +54,20 @@ const internalTypes: Record<string, string[]> = {
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_TOTAL = 100 * 1024 * 1024;
 const MAX_EXPANDED = 250 * 1024 * 1024;
+async function readMultipart<T>(read:()=>Promise<T>):Promise<T> {
+  try {return await read();}
+  catch(error) {
+    // Normalize transport/parser faults only while reading multipart parts.
+    // A later storage failure, even with the same stream code, remains a 500.
+    if(!(error instanceof ApiError)&&error instanceof Error&&(
+      (error as NodeJS.ErrnoException).code==='ERR_STREAM_PREMATURE_CLOSE'||[
+        'Multipart: Boundary not found','Unexpected end of multipart data',
+        'Part terminated early due to unexpected end of multipart data',
+      ].includes(error.message)))
+      fail('INVALID_MULTIPART','上传内容不完整或格式不正确，本次上传未保存。请重新选择文件上传。');
+    throw error;
+  }
+}
 function validateOfficeArchive(data: Buffer) {
   if (data.length < 22 || data.readUInt32LE(0) !== 0x04034b50) fail('INVALID_ARCHIVE', 'Office document is not a ZIP archive');
   let eocd = -1;
@@ -469,7 +483,14 @@ export async function createApp(config: AppConfig = {}) {
   app.post<{ Params: { id: string } }>('/internal/tasks/:id/actions', { preHandler: internal }, async req => {
     const input = body(req);
     if (!Number.isInteger(input.expectedRevision) || (input.expectedRevision as number) < 0) fail('INVALID_REVISION', 'Expected revision is required');
-    if(object(input.message)&&input.message.runId!==undefined) {
+    const evidence=input.expectedSummaryEvidence===undefined?undefined:validateSummaryEvidence(input.expectedSummaryEvidence);
+    let summary:{runId:string;evidence:SummaryEvidence}|undefined;
+    if(evidence) {
+      if(!object(input.message)||!nonempty(input.message.runId,128)||!nonempty(input.message.text)||
+        input.operations!==undefined&&(!Array.isArray(input.operations)||input.operations.length!==0))
+        throw new ApiError(400,'INVALID_SUMMARY_EVIDENCE','任务总结只能保存归属明确的回复，不能同时修改画布。');
+      summary={runId:input.message.runId,evidence};
+    }else if(object(input.message)&&input.message.runId!==undefined) {
       if(!nonempty(input.message.runId,128))fail('INVALID_MESSAGE','Message runId is invalid');
       const run=await store.getRun(input.message.runId as string);
       if(!run||run.taskId!==req.params.id)fail('RUN_NOT_FOUND','Message run does not belong to this task',404);
@@ -482,7 +503,7 @@ export async function createApp(config: AppConfig = {}) {
         edited.messages.push(makeMessage('assistant', message.text as string, validateRefs(message.refs ?? [], current, assets),message.runId as string|undefined));
       }
       return edited;
-    },String(input.parentRunId??req.headers['x-agent-run-id']??req.headers['x-request-id']??''));
+    },summary?.runId??String(input.parentRunId??req.headers['x-agent-run-id']??req.headers['x-request-id']??''),summary);
     emit(task.id, 'task.updated', task);
     if(Array.isArray(input.operations)&&input.operations.length)await emitStaleness(task.id);
     return task;
@@ -490,6 +511,7 @@ export async function createApp(config: AppConfig = {}) {
   app.post<{ Params: { id: string } }>('/internal/tasks/:id/assets', { preHandler: internal }, async req => {
     const task = taskOr404(await store.getTask(req.params.id));
     let data: Buffer | undefined, raw: unknown;
+    await readMultipart(async()=>{
     for await (const part of req.parts()) {
       if (part.type === 'file') {
         if (part.fieldname !== 'file' || data) fail('INVALID_UPLOAD', 'Exactly one file is required');
@@ -498,6 +520,7 @@ export async function createApp(config: AppConfig = {}) {
         try { raw = JSON.parse(String(part.value)); } catch { fail('INVALID_ASSET', 'Metadata must be JSON'); }
       }
     }
+    });
     if (!data || !raw) fail('INVALID_UPLOAD', 'File and metadata are required');
     const meta = validateAssetMetadata(raw, task);
     if (meta.sourceId) {
@@ -520,6 +543,7 @@ export async function createApp(config: AppConfig = {}) {
     if(uploadRequest!==undefined&&(!nonempty(uploadRequest,128)||uploadRequest!==uploadRequest.trim()))fail('INVALID_UPLOAD','Invalid upload receipt identifier');
     const files: { name: string; mime: string; data: Buffer }[] = [];
     let total = 0;
+    await readMultipart(async()=>{
     for await (const part of req.parts()) {
       if (part.type !== 'file' || part.fieldname !== 'files') fail('INVALID_UPLOAD', 'Only files fields are allowed');
       const filePart = part as Extract<typeof part, { type: 'file' }>;
@@ -532,6 +556,7 @@ export async function createApp(config: AppConfig = {}) {
       if (total > MAX_TOTAL) fail('FILE_TOO_LARGE', 'Total upload limit exceeded', 413);
       files.push({ name, mime, data });
     }
+    });
     if (!files.length) fail('INVALID_UPLOAD', 'At least one file is required');
     const receipt=typeof uploadRequest==='string'?{id:createHash('sha256').update(uploadRequest).digest('hex'),fingerprint:createHash('sha256').update(JSON.stringify(files.map(file=>({name:file.name,mime:file.mime,sha256:createHash('sha256').update(file.data).digest('hex')})))).digest('hex')}:undefined;
     const generic = task.graph.schemaVersion === 2;

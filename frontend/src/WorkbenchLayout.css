@@ -93,46 +93,41 @@
   flex-shrink: 0;
   white-space: nowrap;
 }
-.activity-compact-counts, .activity-attention {
+.activity-compact-counts {
   font-size: 11px;
+  color: var(--muted);
   white-space: nowrap;
 }
-.activity-attention {
-  color: #895a0f;
-}
-.activity-compact-actions {
+.current-activity .activity-summary-link {
   margin-left: auto;
-  display: flex;
-  gap: 2px;
   flex-shrink: 0;
-}
-.current-activity .activity-compact-actions button {
-  min-height: 26px;
+  min-height: 30px;
   border: 0;
-  padding: 3px 6px;
-  font-size: 11px;
+  padding: 4px 8px;
+  font-size: 12px;
   white-space: nowrap;
-}
-.current-activity .activity-compact-actions button:first-child {
   color: var(--accent);
 }
-.current-activity-body:not([hidden]) {
-  display: flex;
-  justify-content: space-between;
-  align-items: start;
-  gap: 12px;
-  max-height: min(240px, 30dvh);
-  padding: 9px 14px 13px;
-  overflow: auto;
+.messages > [id^="chat-message-"], .chat-task-record {
+  scroll-margin-block: 8px;
 }
-.current-activity-body p {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 12px;
+.messages > [id^="chat-message-"]:focus, .chat-task-record:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.chat-task-record, .chat-question {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
   overflow-wrap: anywhere;
 }
-.current-activity-body .activity-question { color: #895a0f; }
-.current-activity-body > button { flex: 0 0 auto; white-space: nowrap; }
+.chat-task-record > header, .chat-question-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.chat-task-record p, .chat-question p { margin: 0; font-size: 12px; white-space: pre-wrap; }
+.chat-task-record > button { justify-self: start; }
+.chat-question { margin: 0 12px 8px; max-height: 28dvh; overflow-y: auto; }
 
 .conversation > header {
   min-height: 44px;
@@ -206,8 +201,8 @@
   }
   .app-header .layout-tabs button { padding-block: 4px; }
   .current-activity-bar { padding-inline: 8px; gap: 6px; }
-  .activity-compact-actions button > span { display: none; }
-  .current-activity .activity-compact-actions button { min-width: 26px; padding-inline: 4px; }
+  .current-activity .activity-summary-link { min-height: 36px; padding-inline: 4px; }
+  .current-activity .activity-status { padding-inline: 5px; }
   .canvas-heading { padding-inline: 8px; gap: 4px; }
   .canvas-heading-title { gap: 3px; }
   .canvas-heading-title > span { display: none; }

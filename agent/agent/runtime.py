@@ -602,7 +602,7 @@ class AgentRuntime:
 
     def _emit_conversation_event(self, task_id: str, run_id: str, item: dict):
         payload = {'id': str(uuid.uuid4()), 'type': item['type']}
-        for field in ('text', 'toolName', 'toolCallId', 'relatedRunId', 'commandId', 'nodeIds', 'problem', 'resolvesToolCallIds', 'resolutionScope', 'readAssets'):
+        for field in ('text', 'toolName', 'toolCallId', 'relatedRunId', 'commandId', 'nodeIds', 'problem', 'resolvesToolCallIds', 'resolutionScope', 'readAssets', 'summaryEvidence'):
             if field in item:
                 payload[field] = item[field]
         try:
@@ -697,6 +697,17 @@ class AgentRuntime:
 
     def chat(self, task_id: str, message: str, run_id: str, selected_node_ids: list[str] | None = None,
              run: dict | None = None, *, delivery_report: dict | None = None):
+        summary_marker = None
+        revalidate_summary = None
+        def remember_summary(check):
+            nonlocal revalidate_summary
+            revalidate_summary = check
+        def emit(item):
+            nonlocal summary_marker
+            if item.get('toolName') == 'delivery.task_summary':
+                summary_marker = item
+            elif not (summary_marker and item.get('type') == 'text.delta'):
+                self._emit_conversation_event(task_id, run_id, item)
         latest = self.api.snapshot(task_id)["task"]
         v2 = latest.get('graph', {}).get('schemaVersion') == 2
         if v2:
@@ -713,9 +724,13 @@ class AgentRuntime:
                 delivery_report = reviewer.review(
                     task_id, run_id, 'user_review', review_mode=run['deliveryReview']['mode'])
             if authoritative:
+                inputs['on_summary_ready'] = remember_summary
+                if run.get('goalId') and callable(getattr(self.api, 'goal_activity', None)):
+                    inputs['activity_context'] = lambda: self.api.goal_activity(task_id, run['goalId'])
                 inputs['delivery_report_context'] = build_authoritative_delivery_context(self.api, task_id, run)
                 inputs['delivery_review_only'] = bool(run.get('deliveryReview'))
-                inputs['recovery_context'] = lambda: resume_context(self.api.snapshot(task_id),self.api.workspace(task_id),run)
+                inputs['recovery_context'] = lambda: resume_context(self.api.snapshot(task_id),self.api.workspace(task_id),run,
+                    activity_reader=getattr(self.api, 'goal_activity', None))
                 if run.get('operation') in {'chat', 'resume'} and not run.get('deliveryReview') and callable(getattr(self.api, 'update_goal', None)):
                     inputs['delivery_completion'] = build_authoritative_completion(self.api, task_id, run_id,
                         lambda: self._ensure_running(run_id))
@@ -733,7 +748,7 @@ class AgentRuntime:
             response = self.conversation.respond(
                 task_id, run_id, message, selected_node_ids or [], latest.get('messages', []),
                 tools,
-                lambda item: self._emit_conversation_event(task_id, run_id, item),
+                emit,
                 lambda: self._ensure_running(run_id),
                 context_refs=run.get('contextRefs'),
                 locale=run.get('locale'),
@@ -758,8 +773,24 @@ class AgentRuntime:
                             and isinstance(output.get('version'), int)] or refs
             else:
                 refs = result_references(result_snapshot, run_id, (run or {}).get('goalId'))
-        self.api.actions(task_id, lambda _: [], {"text":response,"refs":refs, "runId": run_id})
+        reply = {"text":response,"refs":refs, "runId": run_id}
+        def prepare_reply(snapshot):
+            if revalidate_summary:
+                checked = revalidate_summary(reply['text'])
+                if checked != reply['text']:
+                    reply.update(text=checked, refs=result_references(snapshot, run_id))
+            return []
+        if summary_marker and revalidate_summary and inputs.get('activity_context'):
+            self.api.actions(task_id, prepare_reply, reply,
+                             expected_summary_evidence=lambda: summary_marker.get('summaryEvidence'))
+        else:
+            self.api.actions(task_id, prepare_reply, reply)
+        response = reply['text']
         if v2:
+            if summary_marker:
+                self._emit_conversation_event(task_id, run_id, {'type':'text.delta','text':response})
+                if summary_marker.get('summaryEvidence'):
+                    self._emit_conversation_event(task_id, run_id, summary_marker)
             self._emit_conversation_event(task_id, run_id, {'type': 'status', 'text': 'Reply complete' if run.get('locale') == 'en' else '本轮回复完成'})
         return response
 
@@ -800,7 +831,7 @@ class AgentRuntime:
                             '诊断具体失败，在原目标和约束内修正后校验并续跑，保留成功结果；完成后验证实际交付。若依赖仍未完成则等待，'
                             '若外部提交结果未知则核实，不自动重发；不得把排队当成目标完成。')
                         snapshot, workspace = self.api.snapshot(task_id), self.api.workspace(task_id)
-                        recovery = resume_context(snapshot,workspace,run)
+                        recovery = resume_context(snapshot,workspace,run,activity_reader=getattr(self.api, 'goal_activity', None))
                         message += '\n恢复观察（平台数据）：'+json.dumps(recovery,ensure_ascii=False,default=str)
                         if callable(getattr(self.api, 'delivery_report', None)):
                             if recovery['mode']=='continue' and not recovery['pending'] and is_image_execution_resume(snapshot, workspace, run):

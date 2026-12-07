@@ -98,6 +98,11 @@ class BusinessAPI:
     def snapshot(self, task_id: str):
         r = self.client.get(f"/internal/tasks/{task_id}"); r.raise_for_status(); return r.json()
 
+    def goal_activity(self, task_id: str, goal_id: str):
+        r = self.client.get(f"/api/tasks/{quote(task_id, safe='')}/activities/{quote('goal:'+goal_id, safe='')}")
+        r.raise_for_status()
+        return r.json()
+
     def canvas_context(self, task_id: str, node_ids=None, after_sequence=None, node_limit=25, include_details=False):
         params = {'nodeLimit': node_limit, 'includeDetails': str(include_details).lower()}
         if node_ids is not None:
@@ -254,17 +259,26 @@ class BusinessAPI:
                              data={"metadata": json.dumps(metadata, ensure_ascii=False)})
         r.raise_for_status(); return r.json()
 
-    def actions(self, task_id: str, build, message=None, retries=3):
+    def actions(self, task_id: str, build, message=None, retries=3, *, expected_summary_evidence=None):
         for _ in range(retries):
             snap = self.snapshot(task_id)
             ops = build(snap)
             payload = {"expectedRevision": snap["task"]["revision"], "operations": ops}
             if message:
                 payload["message"] = message
+            if expected_summary_evidence:
+                # The builder refreshes both the text and its signed evidence
+                # on each attempt. Never retry a guarded write as unsigned.
+                evidence = expected_summary_evidence()
+                if not evidence:
+                    continue
+                payload["expectedSummaryEvidence"] = evidence
             r = self.client.post(f"/internal/tasks/{task_id}/actions", json=payload)
             if r.status_code == 409:
                 continue
             r.raise_for_status(); return r.json()
+        if expected_summary_evidence:
+            raise RuntimeError("The latest task facts could not be confirmed for saving the summary.")
         raise RuntimeError("Workflow revision changed repeatedly")
 
     def update_node(self, task_id: str, node_id: str, data: dict, expected_input: dict | None = None):

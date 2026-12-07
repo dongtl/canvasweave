@@ -1,7 +1,6 @@
-import {RecoveryBanner} from './RecoveryBanner';
 import {t as tr,getLocale,localizeDefinitions,translateSystemText} from './i18n';
 import {useLocale,LanguageSwitcher} from './i18n-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Plus, Upload, Library, Download, Workflow as WorkflowIcon, PanelLeftClose, PanelLeftOpen, LoaderCircle, X, Save, AlertCircle, RefreshCw, ArrowLeft, PanelsTopLeft, Settings2, HardDrive, Play, Sparkles, Check, Paperclip, Image as ImageIcon, MoreHorizontal, Images, ListChecks, FolderOpen, ChevronRight, Network, Undo2, } from "lucide-react";
 import type { Task, Asset, Workflow, WorkflowNode, ResultRef, GraphOperation, NodeDefinition, ConversationEvent, CanvasChatRef, CanvasImageView, AssetRef, } from "./generated/contracts";
 import { api, ApiError, fileUrl, type Snapshot } from "./api";
@@ -21,7 +20,7 @@ import { prepareChatAttempt, type ChatAttempt } from "./chat-request";
 import { TaskList } from "./TaskList";
 import { ProjectAssets } from "./ProjectAssets";
 import { ProjectRuns } from "./ProjectRuns";
-import { conversationProgress, conversationStatusText, conversationTimeline, coordinatorConversation, mergeConversationEvents, newCanvasFocus, toolLabel, type CanvasFocus } from "./conversation";
+import { conversationProgress, conversationStatusText, conversationTimeline, coordinatorConversation, findTaskSummaryMessage, mergeConversationEvents, newCanvasFocus, taskRecordFacts, toolLabel, type CanvasFocus } from "./conversation";
 import { nodeEditOperations, sharedInputOperations } from "./node-bindings";
 import { planNodeDeletion } from "./node-delete";
 import { taskFromUrl, writeTaskUrl } from "./task-navigation";
@@ -36,7 +35,8 @@ import {StartCreation,type CreationDraft} from './StartCreation';
 import {creationAttempt,beginCreation,discardRejectedFile,type CreationAttempt} from './creation-entry';
 import { friendlyRunError } from "./run-notice";
 import { Resources } from "./Resources";
-import { TaskActivities, CurrentActivitySummary, activityStatusLabels } from "./TaskActivities";
+import { TaskActivities, CurrentActivitySummary, ActivityStatusBadge, activityStatusLabels } from "./TaskActivities";
+import { taskOutcomeBadge } from "./recovery-presentation";
 import { activityMessageScope, reviewActivityRequest, type ActivityComposeContext } from "./activity-actions";
 import { activityUrl } from "./activity-navigation";
 import type { ActivityDetail, ActivityOutput } from "./generated/contracts";
@@ -52,6 +52,14 @@ type MessageDraft = {
     activity?: ActivityComposeContext;
     images: CanvasImageView[];
 };
+type TaskSummaryRequest = {
+    projectId: string;
+    currentGoalId?: string;
+    targetId: string;
+    record?: ActivityDetail;
+};
+const taskRecordId = 'chat-task-record';
+const chatMessageId = (id: string) => `chat-message-${id}`;
 function emptyMessage(): MessageDraft { return { text: "", node: null, asset: null, images: [] }; }
 function clearSubmittedFields(current: MessageDraft, submitted: MessageDraft): MessageDraft {
     if (current === submitted)
@@ -206,7 +214,10 @@ export function App() {
     function reviewPending(project: string, activity: string) {
         return Array.from(reviews.current.values()).some(entry => entry.project === project && entry.activity === activity && entry.pending);
     }
-    const [currentActivity, setCurrentActivity] = useState<ActivityDetail>(), [activitySummaryError, setActivitySummaryError] = useState(""), [activityEntry, setActivityEntry] = useState(0);
+    const [activityResult, setActivityResult] = useState<{ projectId: string; activityId: string; refreshKey: string; value?: ActivityDetail; error?: string }>();
+    const [activityEntry, setActivityEntry] = useState(0);
+    const [summaryRequest, setSummaryRequest] = useState<TaskSummaryRequest>();
+    const focusedSummary = useRef<TaskSummaryRequest>();
     useEffect(() => {
         const url = new URL(window.location.href);
         if (taskFromUrl(url.href) !== taskId)
@@ -247,6 +258,7 @@ export function App() {
     function setViewing(asset: Asset | null, contentId?: string) { setViewer(asset ? { asset, contentId } : null); }
     const [focus, setFocus] = useState<CanvasFocus | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [busy, setBusy] = useState(false), [workflowSaving, setWorkflowSaving] = useState(false), [draft, setDraft] = useState<Workflow | null>(null), [saving, setSaving] = useState(false);
     const [conversationEvents, setConversationEvents] = useState<ConversationEvent[]>([]), [agentWorkspace, setAgentWorkspace] = useState<AgentWorkspace | null>(null), [eventsError, setEventsError] = useState(""), [cancelling, setCancelling] = useState<string[]>([]), [deletingTasks, setDeletingTasks] = useState<string[]>([]);
+    const workspaceRequest = useRef(0), appliedWorkspaceRequest = useRef(0);
     const current = useRef<Snapshot | null>(null), activeTask = useRef<string | null>(taskId), navigationEpoch = useRef(0), workflowSavePending = useRef(false), navigationMessage = useRef(""), pendingNavigation = useRef<{
         id: string | null;
         mode: "push" | "pop";
@@ -257,24 +269,40 @@ export function App() {
     draftRef.current = draft;
     currentMessage.current = message;
     const currentGoalId = agentWorkspace?.goal?.taskId === taskId ? agentWorkspace.goal.id : undefined;
+    const currentQuestion = currentGoalId && agentWorkspace?.goal?.status === 'waiting_user'
+        ? agentWorkspace.goal.questions?.find(question => question.status === 'open') : undefined;
+    const currentActivityId = currentGoalId ? `goal:${currentGoalId}` : undefined;
+    const scopedActivity = activityResult?.projectId === taskId && activityResult.activityId === currentActivityId ? activityResult : undefined;
+    const currentActivity = scopedActivity?.value;
+    const activitySummaryError = scopedActivity?.error;
     const activityRefreshKey = `${snapshot?.task.revision ?? 0}:${snapshot?.runs.map(r => r.id + r.status + r.updatedAt).join(",") ?? ""}:${conversationEvents.filter(e => e.type.startsWith("tool.")).at(-1)?.sequence ?? 0}:${agentWorkspace?.events.at(-1)?.sequence ?? 0}`;
+    const refreshWorkspace = useCallback(async (projectId: string) => {
+        const epoch = navigationEpoch.current;
+        const request = ++workspaceRequest.current;
+        const value = await api.agentWorkspace(projectId);
+        if (activeTask.current === projectId && navigationEpoch.current === epoch && request > appliedWorkspaceRequest.current) {
+            appliedWorkspaceRequest.current = request;
+            setAgentWorkspace(value);
+        }
+    }, []);
     useEffect(() => {
+        if (!taskId || !currentActivityId)
+            return;
         let disposed = false;
         const epoch = navigationEpoch.current;
-        if (!taskId || !currentGoalId) {
-            setCurrentActivity(undefined);
-            setActivitySummaryError("");
-            return;
-        }
-        api.activity(taskId, "goal:" + currentGoalId).then(value => { if (!disposed && activeTask.current === taskId && navigationEpoch.current === epoch) {
-            setCurrentActivity(value);
-            setActivitySummaryError("");
-        } }).catch(() => { if (!disposed) {
-            setCurrentActivity(undefined);
-            setActivitySummaryError(tr("\u4EFB\u52A1\u6458\u8981\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u53EF\u8FDB\u5165\u4EFB\u52A1\u8BB0\u5F55\u91CD\u8BD5\u3002"));
-        } });
+        const currentRequest = () => !disposed && activeTask.current === taskId && navigationEpoch.current === epoch;
+        api.activity(taskId, currentActivityId).then(value => {
+            if (!currentRequest())
+                return;
+            if (value.id !== currentActivityId || value.goalId !== currentGoalId)
+                throw new Error('Activity does not match the requested goal');
+            setActivityResult({ projectId: taskId, activityId: currentActivityId, refreshKey: activityRefreshKey, value });
+        }).catch(() => {
+            if (currentRequest())
+                setActivityResult({ projectId: taskId, activityId: currentActivityId, refreshKey: activityRefreshKey, error: tr("\u4EFB\u52A1\u6458\u8981\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\uFF0C\u53EF\u8FDB\u5165\u4EFB\u52A1\u8BB0\u5F55\u91CD\u8BD5\u3002") });
+        });
         return () => { disposed = true; };
-    }, [taskId, currentGoalId, activityRefreshKey]);
+    }, [taskId, currentActivityId, currentGoalId, activityRefreshKey]);
     const settleLayout = useCallback((pending: PendingLayout, applied: boolean) => {
         if (pendingLayout.current !== pending)
             return;
@@ -345,7 +373,8 @@ export function App() {
         setMultiImage(false);
         setCanvasResult(undefined);
         setGuideOpen(false);
-        setCurrentActivity(undefined);
+        setActivityResult(undefined);
+        setSummaryRequest(undefined);
         setSelectedRunId(undefined);
         setSettings(null);
         setViewing(null);
@@ -404,8 +433,7 @@ export function App() {
             return recovery;
         };
         void restoreEvents();
-        const restoreWorkspace = () => { void api.agentWorkspace(taskId).then(value => { if (!disposed && activeTask.current === taskId)
-            setAgentWorkspace(value); }).catch(() => { }); };
+        const restoreWorkspace = () => { void refreshWorkspace(taskId).catch(() => { }); };
         restoreWorkspace();
         const poll = setInterval(() => {
             void refresh(taskId).catch(reportRefreshError);
@@ -458,7 +486,7 @@ export function App() {
             if (timer.current)
                 clearTimeout(timer.current);
         };
-    }, [taskId, refresh]);
+    }, [taskId, refresh, refreshWorkspace]);
     async function perform(action: () => Promise<unknown>) {
         const initiatedTask = activeTask.current;
         const epoch = navigationEpoch.current;
@@ -933,8 +961,11 @@ export function App() {
     async function openActivities(id?: string) {
         if (!taskId)
             return;
+        const epoch = navigationEpoch.current;
         try {
             await flushGraph(taskId);
+            if (activeTask.current !== taskId || navigationEpoch.current !== epoch)
+                return;
             window.history.pushState(null, "", activityUrl(window.location.href, { id, tab: "results" }));
             setActivityEntry(n => n + 1);
             setProjectView("activities");
@@ -948,9 +979,9 @@ export function App() {
             return;
         const id = taskId, epoch = navigationEpoch.current;
         await api.stopGoal(id, goalId);
-        const workspace = await api.agentWorkspace(id);
-        if (activeTask.current === id && navigationEpoch.current === epoch)
-            setAgentWorkspace(workspace);
+        if (activeTask.current !== id || navigationEpoch.current !== epoch)
+            return;
+        await refreshWorkspace(id);
         await refresh(id);
     }
     function activityCanvas(nodeId?: string, assetId?: string) {
@@ -968,6 +999,20 @@ export function App() {
             setLayout(window.innerWidth < 780 ? "canvas" : "both");
             focusOnCanvas({ nodeId, assetId, serial: ++serial.current });
         }
+    }
+    function showTaskSummary(activity: ActivityDetail, projectionIsCurrent: boolean) {
+        if (!taskId || snapshot?.task.id !== taskId || switching)
+            return;
+        const reply = findTaskSummaryMessage(taskId, activity, coordinator.messages, conversationEvents, snapshot.runs, projectionIsCurrent);
+        setSummaryRequest({
+            projectId: taskId,
+            currentGoalId: activity.id === currentActivityId ? currentGoalId : undefined,
+            targetId: reply ? chatMessageId(reply.id) : taskRecordId,
+            record: reply ? undefined : activity,
+        });
+        if (projectView !== 'canvas')
+            activityCanvas();
+        setLayout(previous => window.innerWidth < 780 ? 'chat' : previous === 'canvas' ? 'both' : previous);
     }
     function continueActivity(activity: ActivityDetail, output?: ActivityOutput, questionId?: string) {
         if (!activity.goalId || (!activity.canContinue && !activity.canStop)) {
@@ -1120,9 +1165,11 @@ export function App() {
                 contextRefs: contextAsset ? [{ assetId: contextAsset.id, ...(contextAsset.version !== undefined ? { version: contextAsset.version } : {}) }] : [],
                 ...(pinnedPicture ? { canvasContext: [pinnedPicture] } : {})
             };
+            const replyContext = currentQuestion && currentGoalId
+                ? { goalId: currentGoalId, continued: false, questionId: currentQuestion.id } : undefined;
             const input = { message: text, nodeIds: pictures.length ? [...new Set(pictures.map(i => i.nodeId))] : context ? [context.id] : [],
                 ...references,
-                ...activityMessageScope(activityContext) };
+                ...activityMessageScope(activityContext ?? replyContext) };
             const attempt = prepareChatAttempt(chatAttempts.current.get(taskId), input);
             chatAttempts.current.set(taskId, attempt);
             const {message:submittedText,nodeIds:submittedNodes,...submittedOptions}=attempt.request;
@@ -1309,6 +1356,18 @@ export function App() {
     const progress = snapshot ? conversationProgress(conversationEvents.filter(event => event.taskId === snapshot.task.id), snapshot.task.messages, snapshot.runs) : [];
     const coordinator = snapshot ? coordinatorConversation(snapshot.task.messages, progress, snapshot.runs) : { messages: [], progress: [] };
     const timeline = conversationTimeline(coordinator.messages, coordinator.progress);
+    const activeSummary = summaryRequest?.projectId === taskId && (!summaryRequest.currentGoalId || summaryRequest.currentGoalId === currentGoalId) ? summaryRequest : undefined;
+    const taskRecord = activeSummary?.record && (currentActivity?.id === activeSummary.record.id ? currentActivity : activeSummary.record);
+    useLayoutEffect(() => {
+        if (!activeSummary || activeSummary === focusedSummary.current || projectView !== 'canvas' || layout === 'canvas')
+            return;
+        const target = document.getElementById(activeSummary.targetId);
+        if (target) {
+            focusedSummary.current = activeSummary;
+            target.focus({ preventScroll: true });
+            target.scrollIntoView({ block: 'start' });
+        }
+    }, [activeSummary, projectView, layout]);
     const latestResume = snapshot?.runs.filter(run => run.operation === "resume").sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     const resumeFailure = latestResume?.status === "failed" ? latestResume : undefined;
     const addOperation = () => { setOperationImages(undefined);setDownstream(undefined); if (graph?.schemaVersion === 2)
@@ -1454,23 +1513,22 @@ export function App() {
             else
                 setNotice(tr("\u539F\u64CD\u4F5C\u5DF2\u786E\u8BA4\u3002")); })}>{tr("\u4F7F\u7528\u539F\u8BF7\u6C42\u7F16\u53F7\u786E\u8BA4")}</button>
         </div>)}
-        {projectView === "canvas" && currentActivity && <CurrentActivitySummary key={currentActivity.id} activity={currentActivity} onDetails={() => void openActivities(currentActivity.id)} onStop={() => stopActivityGoal(currentActivity.goalId)}/>}
-        {projectView==='canvas'&&currentActivity&&<RecoveryBanner activity={currentActivity} compact busy={busy} details={()=>void openActivities(currentActivity.id)} refresh={()=>void refresh()} proceed={()=>continueActivity(currentActivity)} models={()=>setModelSettingsOpen(true)} upload={()=>fileInput.current?.click()}/>}
+        {projectView === "canvas" && currentActivity && <CurrentActivitySummary activity={currentActivity} onSummary={() => showTaskSummary(currentActivity, scopedActivity?.refreshKey === activityRefreshKey)} disabled={switching}/>}
         {projectView === "canvas" && activitySummaryError && <p className="activity-notice" role="status">{translateSystemText(activitySummaryError)}<button type="button" onClick={() => void openActivities()}>{tr("\u67E5\u770B\u4EFB\u52A1\u8BB0\u5F55")}</button></p>}
-        {projectView === "activities" && <TaskActivities key={`${taskId}:${activityEntry}`} projectId={taskId} refreshKey={activityRefreshKey} busy={busy || switching} messages={snapshot.task.messages} onRefresh={() => refresh()} onView={id => { const asset = snapshot.assets.find(a => a.id === id); if (asset)
+        {projectView === "activities" && <TaskActivities key={`${taskId}:${activityEntry}`} projectId={taskId} refreshKey={activityRefreshKey} busy={busy || switching} messages={snapshot.task.messages} onRefresh={() => refresh()} onSummary={showTaskSummary} onView={id => { const asset = snapshot.assets.find(a => a.id === id); if (asset)
             setViewing(asset);
         else
-            setError(tr("\u8BE5\u7248\u672C\u6587\u4EF6\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u5386\u53F2\u8BB0\u5F55\u4ECD\u7136\u4FDD\u7559\u3002")); }} onLocate={activityCanvas} onContinue={continueActivity} reviewPending={activity => reviewPending(taskId, activity)} onReview={reviewActivity} onStop={stopActivityGoal} onModels={()=>setModelSettingsOpen(true)} onUpload={()=>fileInput.current?.click()} onLegacy={() => setProjectView("runs")}/>}
+            setError(tr("\u8BE5\u7248\u672C\u6587\u4EF6\u6682\u65F6\u4E0D\u53EF\u7528\uFF0C\u5386\u53F2\u8BB0\u5F55\u4ECD\u7136\u4FDD\u7559\u3002")); }} onLocate={activityCanvas} onContinue={continueActivity} reviewPending={activity => reviewPending(taskId, activity)} onReview={reviewActivity} onStop={stopActivityGoal} onModels={()=>setModelSettingsOpen(true)} onLegacy={() => setProjectView("runs")}/>}
         {projectView === "assets" && <ProjectAssets key={taskId} assets={snapshot.assets} graph={graph ?? snapshot.task.graph} busy={busy} onUpload={() => fileInput.current?.click()} onView={setViewing} onLocate={(nodeId, assetId) => { setProjectView("canvas"); setLayout(window.innerWidth < 780 ? "canvas" : "both"); focusOnCanvas({ nodeId, assetId, serial: ++serial.current }); }}/>}
         {projectView === "runs" && <ProjectRuns key={taskId} initialRunId={selectedRunId} runs={snapshot.runs} nodeRuns={snapshot.nodeRuns ?? []} assets={snapshot.assets} graph={graph ?? snapshot.task.graph} cancelling={cancelling} onCancel={id => void cancelRun(id)} onRefresh={() => refresh()} onInspect={editFailedNode} onView={setViewing} onLocate={nodeId => { setProjectView("canvas"); setLayout(window.innerWidth < 780 ? "canvas" : "both"); focusOnCanvas({ nodeId, serial: ++serial.current }); }}/>}
         <main className="workspace" hidden={projectView !== "canvas"}>
-          <section className="conversation">
+          <section className="conversation" id="project-conversation">
             <header>
               <strong><Sparkles size={16}/>{tr("\u9879\u76EE\u5BF9\u8BDD")}</strong>
               <button className="icon-button" title={tr("\u6536\u8D77\u5BF9\u8BDD")} aria-label={tr("\u6536\u8D77\u5BF9\u8BDD")} onClick={() => setLayout("canvas")}><PanelLeftClose size={15}/></button>
             </header>
             <div className="messages">
-              {agentWorkspace && <details className="collaboration-details"><summary>{tr("\u534F\u4F5C\u4E0E\u4EFB\u52A1\u63A7\u5236")}</summary><AgentTeam workspace={agentWorkspace} statusLabel={currentActivity ? activityStatusLabels[currentActivity.status] : undefined} progress={progress} onLocate={focusNodes} onShowRun={showRun} onAnswer={(text, nodeIds, questionId) => { editMessage({ images: [], text, activity: agentWorkspace.goal ? { goalId: agentWorkspace.goal.id, continued: false, questionId } : undefined, node: snapshot.task.graph.nodes.find(node => node.id === nodeIds[0]) ?? null, asset: null, picture: undefined }); setProjectView("canvas"); setLayout(window.innerWidth < 780 ? "chat" : "both"); setTimeout(() => requestInput.current?.focus(), 0); }} onStopGoal={() => stopActivityGoal(agentWorkspace.goal?.id)} onControl={async (id, action, message) => { await api.controlAgentTask(taskId, id, action, message); setAgentWorkspace(await api.agentWorkspace(taskId)); }}/></details>}
+              {agentWorkspace && <details className="collaboration-details"><summary>{tr("\u534F\u4F5C\u4E0E\u4EFB\u52A1\u63A7\u5236")}</summary><AgentTeam workspace={agentWorkspace} statusLabel={currentActivity ? activityStatusLabels[currentActivity.status] : undefined} progress={progress} onLocate={focusNodes} onShowRun={showRun} onStopGoal={() => stopActivityGoal(agentWorkspace.goal?.id)} onControl={async (id, action, message) => { await api.controlAgentTask(taskId, id, action, message); await refreshWorkspace(taskId); }}/></details>}
               {!snapshot.task.messages.length && (<div className="assistant-message">
                   <span className="byline">{tr("\u521B\u4F5C\u52A9\u624B")}</span>
                   <p>
@@ -1518,7 +1576,7 @@ export function App() {
                   </article>;
                 }
                 const m = entry.message;
-                return (<article className={m.role === "user" ? "user-message" : "assistant-message"} key={entry.key}>
+                return (<article className={m.role === "user" ? "user-message" : "assistant-message"} key={entry.key} id={chatMessageId(m.id)} tabIndex={m.role === "assistant" ? -1 : undefined}>
                   <span className="byline">
                     {m.role === "user"
                         ? tr("\u4F60") : m.role === "assistant"
@@ -1574,7 +1632,23 @@ export function App() {
                     </span>}
                   </span>
                 </div>)}
+              {taskRecord && <aside className="chat-task-record" id={taskRecordId} tabIndex={-1} aria-labelledby="chat-task-record-heading">
+                <header><strong id="chat-task-record-heading">{tr("任务记录（只读）")}</strong><ActivityStatusBadge {...taskOutcomeBadge(taskRecord)}/></header>
+                <p>{taskRecord.title}</p>
+                <p className="subtle">{tr("对话中暂未定位到这次任务的总结。")}</p>
+                {taskRecordFacts(taskRecord).map(fact => <p key={fact}>{fact}</p>)}
+                <button type="button" onClick={() => void openActivities(taskRecord.id)}>{tr("查看任务详情")}</button>
+              </aside>}
             </div>
+            {currentQuestion && currentGoalId && <section className="chat-question" aria-labelledby="chat-question-heading">
+                <strong id="chat-question-heading">{tr("待回答的问题")}</strong>
+                <p>{currentQuestion.text}</p>
+                <p className="subtle">{tr(currentQuestion.options.length ? "需要你答复才能继续当前任务。可选择下面的选项，或在对话框输入答案。" : "需要你答复才能继续当前任务。请在对话框输入答案。")}</p>
+                {currentQuestion.options.length > 0 && <div className="chat-question-options">{currentQuestion.options.map(option => <button type="button" key={option} disabled={busy || switching} onClick={() => {
+                    editMessage({ images: [], text: option, activity: { goalId: currentGoalId, continued: false, questionId: currentQuestion.id }, node: snapshot.task.graph.nodes.find(node => node.id === currentQuestion.nodeIds[0]) ?? null, asset: null, picture: undefined });
+                    requestInput.current?.focus();
+                }}>{option}</button>)}</div>}
+            </section>}
             <form className="chat-composer" onSubmit={(e) => {
                 e.preventDefault();
                 void send();

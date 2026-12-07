@@ -30,6 +30,14 @@ def failure(category='input', recovery='repair', submission='not_sent'):
 
 
 class ResumeContextTests(unittest.TestCase):
+    def test_unknown_run_cannot_be_cleared_by_resolving_its_failed_node(self):
+        snapshot, workspace, run = state(status='failed', kind='tool.json.parse', failure=failure())
+        snapshot['runs'][0]['status'] = 'unknown'
+        current = resume_context(snapshot, workspace, run, activity_reader=lambda *_: {
+            'goalId':'goal','issues':[{'id':'record','runId':'child','state':'resolved'}]})
+        self.assertEqual(current['mode'], 'verify')
+        self.assertEqual(current['recoveredAttempts'], 1)
+
     def test_unknown_receipt_is_not_hidden_by_an_optimistic_success_status(self):
         snap,workspace,run=state(status='succeeded')
         snap['nodeRuns'][0].update(modelReceipt={'submission':'unknown'},outputs={'images':[{'assetId':'result'}]})
@@ -77,7 +85,9 @@ class ResumeContextTests(unittest.TestCase):
             run.update(id='chat',operation='chat');run.pop('parentRunId')
             snap['runs'].append({'id':'repaired','parentRunId':'chat','operation':'execute','goalId':'goal','status':'succeeded'})
             snap['nodeRuns'].append({'id':'fixed','runId':'repaired','nodeId':'image','nodeType':'image.generate','status':'succeeded','outputs':{'images':[{'assetId':'new'}]}})
-            self.assertEqual(resume_context(snap,workspace,run)['mode'],'continue' if previous=='failed' else 'verify')
+            current = resume_context(snap,workspace,run,activity_reader=lambda *_:{
+                'goalId':'goal','issues':[{'id':'record','runId':'child','state':'resolved'}]})
+            self.assertEqual(current['mode'],'continue' if previous=='failed' else 'verify')
 
     def test_stopped_or_replaced_goals_interrupt_instead_of_recovering(self):
         for change in ({'status':'stopped'},{'id':'replacement'}):

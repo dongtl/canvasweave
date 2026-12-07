@@ -1,12 +1,13 @@
-import type {Asset,ActivityDetail,ActivityIssue,ActivityOutput,ActivitySource,ActivityStage,ActivityStatus,ConversationEvent,DeliveryReport,Goal,NodeRun,Run,Task,TaskEvent,Workflow} from './contracts.js';
+import type {Asset,ActivityDetail,ActivityIssue,ActivityOutput,ActivitySource,ActivityStage,ActivityStatus,ConversationEvent,DeliveryReport,ExecutionFailure,Goal,NodeRun,Run,Task,TaskEvent,Workflow} from './contracts.js';
 import {redactDiagnostic,redactActivityContent} from './activity-redaction.js';
 export {redactDiagnostic} from './activity-redaction.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {goalImageWorkRequired} from './delivery.js';
-import {referenceCoverageDeclarationIssue} from './acceptance.js';
+import {deliveryRecords,isPaidImageNode,referenceCoverageDeclarationIssue} from './acceptance.js';
 import {projectGoal,successfulFinalReply} from './conversation-state.js';
-import {nodeResultIsStale} from './workflow-staleness.js';
+import {nodeResultIsStale,semanticAncestors} from './workflow-staleness.js';
+import {canonical} from './canvas-updates.js';
 import {isExecutionFailure} from './execution-failure.js';
 
 export interface ActivityClosure {closedAt:string;goal:Goal;graph:Workflow;delivery?:DeliveryReport;projectedPlan?:Goal['plan']}
@@ -34,11 +35,12 @@ function assetIds(value:unknown):string[] {
   const data=value as Record<string,unknown>;
   return [...(typeof data.assetId==='string'?[data.assetId]:[]),...Object.values(data).flatMap(v=>typeof v==='object'?assetIds(v):[])];
 }
+const toolIssueId=(event:ConversationEvent)=>event.toolCallId?`tool:${event.runId}:${event.toolCallId}`:event.id;
 export function projectToolIssues(events:ConversationEvent[],runs:Run[]):ActivityIssue[] {
   const runIds=new Set(runs.map(r=>r.id));const relevant=events.filter(e=>runIds.has(e.runId));
   const failures=new Map<string,ConversationEvent>();
   for(const e of relevant.filter(e=>e.type==='tool.failed')) {
-    const key=e.toolCallId?`tool:${e.runId}:${e.toolCallId}`:e.id;const previous=failures.get(key);
+    const key=toolIssueId(e);const previous=failures.get(key);
     if(!previous||e.problem)failures.set(key,e);
   }
   return [...failures].map(([id,e])=>{
@@ -47,21 +49,148 @@ export function projectToolIssues(events:ConversationEvent[],runs:Run[]):Activit
     return {id,code:e.problem?.code??'HISTORICAL_REASON_MISSING',message:redactDiagnostic(e.problem?.message??'该历史工具记录未保存具体失败原因，无法确认当时的处理经过。'),
       state:resolution?'resolved':known?'open':'unconfirmed',submission:e.problem?.submission??'unknown',phase:e.problem?.submission==='not_sent'?'preflight':'execution',runId:e.runId,toolCallId:e.toolCallId,createdAt:e.createdAt,
       ...(resolution?{resolution:'后续同范围的提交已通过执行前校验，原记录保留。'}:{}),
-      ...(e.problem?.details?{details:e.problem.details}:{}),needsUserAction:known&&!resolution};
+      ...(e.problem?.details?{details:e.problem.details}:{}),needsUserAction:false};
   });
 }
-function eventIssues(data:ActivityData,runs:Run[]):ActivityIssue[] {
-  const issues=projectToolIssues(data.events,runs);
-  for(const run of runs.filter(r=>r.status==='unknown'||r.status==='failed')) {
-    const failed=data.records.filter(n=>n.runId===run.id&&['failed','unknown'].includes(n.status));
-    const records=failed.length?failed:[undefined];
-    for(const record of records){
-      const failure=isExecutionFailure(record?.failure)?record.failure:isExecutionFailure(run.failure)?run.failure:undefined;
-      issues.push({id:record?.id??run.id,code:failure?.code??(run.status==='unknown'?'REQUEST_UNCONFIRMED':'EXECUTION_FAILED'),message:redactDiagnostic(failure?.message??record?.error??run.error??(run.status==='unknown'?'请求结果尚未确认，请先核实已有产物与请求记录。':'执行未完成，历史记录未提供具体原因。')),
-        state:run.status==='unknown'?'open':'unconfirmed',submission:failure?.submission??'unknown',phase:failure?.phase==='validation'?'preflight':'execution',runId:run.id,nodeId:record?.nodeId??failure?.nodeId??run.nodeId,createdAt:record?.startedAt??run.createdAt,needsUserAction:run.status==='unknown'});
+
+const beforeClosure=(time:string,closure?:ActivityClosure)=>!closure||Date.parse(time)<=Date.parse(closure.closedAt);
+const rejectedByProvider=(failure?:ExecutionFailure)=>failure?.category==='provider'&&failure.code==='PROVIDER_REQUEST_REJECTED';
+const uncertainFailure=(failure?:ExecutionFailure)=>failure?.submission==='unknown'||failure?.category==='submission_unknown'||failure?.recovery==='verify';
+
+function nodeRecoveryEvidence(data:ActivityData,runs:Run[],closure?:ActivityClosure) {
+  const byRun=new Map(data.runs.map(run=>[run.id,run]));
+  const ownRuns=new Set(runs.map(run=>run.id));
+  const task=closure?{...data.task,graph:closure.graph,imageSelections:undefined}:data.task;
+  const assets=data.assets.filter(asset=>beforeClosure(asset.createdAt,closure));
+  const records=data.records.filter(record=>record.taskId===task.id&&beforeClosure(record.finishedAt??record.startedAt,closure))
+    .sort((a,b)=>Date.parse(a.startedAt)-Date.parse(b.startedAt)).map(record=>{
+      if(!closure)return record;
+      const captured=data.captured?.get(record.runId);
+      return {...record,stale:!captured||nodeResultIsStale(captured,task.graph,record.nodeId)};
+    });
+  const {byAsset,byNode,isCurrent,outputMatchesSelection}=deliveryRecords(task,records,assets);
+
+  return (nodeId:string,failedAt:string):'executed'|'reused'|undefined=>{
+    const candidate=byNode.get(nodeId);
+    const node=task.graph.nodes.find(node=>node.id===nodeId);
+    if(!candidate||!node||!isCurrent(nodeId))return;
+    const admissible=(record:NodeRun)=>{
+      const run=byRun.get(record.runId);
+      const captured=run&&data.captured?.get(run.id);
+      const startedAt=Date.parse(record.startedAt);
+      return !!(run&&run.taskId===task.id&&captured&&ownRuns.has(run.id)&&record.status==='succeeded'&&record.finishedAt&&
+        startedAt>=Date.parse(run.createdAt)&&Date.parse(record.finishedAt)>=startedAt&&
+        record.nodeType===node.type&&record.definitionVersion===(node.definitionVersion??1)&&
+        !record.stale&&!nodeResultIsStale(captured,task.graph,nodeId));
+    };
+    const startedAt=Date.parse(candidate.startedAt);
+    if(!admissible(candidate)||!(startedAt>Date.parse(failedAt)))return;
+
+    const outputs=Object.entries(candidate.outputs??{});
+    if(!outputs.some(([,value])=>value!=null&&(!Array.isArray(value)||value.length))||
+      outputs.some(([output])=>!outputMatchesSelection({itemId:'',nodeId,output})))return;
+    const frozenOutputs=closure?.delivery?.items.flatMap(item=>item.outputs.filter(output=>output.nodeId===nodeId))??[];
+    if(frozenOutputs.some(output=>{
+      const value=candidate.outputs?.[output.output];
+      if(output.assetId) {
+        const asset=byAsset.get(output.assetId);
+        return !asset||!assetIds(value).includes(asset.id)||(output.version!==undefined&&output.version!==(asset.version??asset.createdAt));
+      }
+      return !isDeepStrictEqual(output.value,value)&&!(Array.isArray(value)&&value.some(item=>isDeepStrictEqual(item,output.value)));
+    }))return;
+    // A cache hit is a new successful attempt. Its output still needs an independently recorded producer.
+    const possibleOrigins=candidate.inputHash?records.filter(prior=>prior.status==='succeeded'&&prior.nodeId===nodeId&&prior.finishedAt&&
+      Date.parse(prior.startedAt)<startedAt&&Date.parse(prior.finishedAt)<=startedAt&&
+      prior.inputHash===candidate.inputHash&&isDeepStrictEqual(prior.outputs,candidate.outputs)):[];
+    if(isPaidImageNode(node)) {
+      const images=candidate.outputs?.images;
+      if(!Array.isArray(images)||!images.length)return;
+      const producedBy=(producer:NodeRun)=>images.every(image=>{
+        const asset=byAsset.get(image?.assetId);
+        if(!asset||asset.kind!=='generated'||asset.nodeId!==nodeId||image.version!==asset.version)return false;
+        const origin=(asset.metadata.executionEvidence as {nodeRunId?:string}|undefined)?.nodeRunId??asset.metadata.nodeRunId;
+        if(origin!==undefined&&origin!==producer.id)return false;
+        // Older uploads lacked an attempt ID. The recorded asset version and its creation time still distinguish reuse.
+        const originStartedAt=Date.parse(producer.startedAt);
+        const assetCreatedAt=Date.parse(asset.createdAt);
+        return assetCreatedAt>=originStartedAt&&(producer===candidate||assetCreatedAt<=startedAt)&&
+          !records.some(prior=>prior.nodeId===nodeId&&Date.parse(prior.startedAt)<originStartedAt&&assetIds(prior.outputs).includes(asset.id));
+      });
+      if(producedBy(candidate))return 'executed';
+      if(possibleOrigins.some(prior=>admissible(prior)&&producedBy(prior)))return 'reused';
+      return;
+    }
+    if(!possibleOrigins.length)return 'executed';
+    if(admissible(possibleOrigins[0]))return 'reused';
+  };
+}
+
+function delegateRecovered(run:Run,runs:Run[],closure?:ActivityClosure):boolean {
+  if(run.operation!=='delegate'||run.status!=='failed'||!run.agentTaskId||!run.goalId)return false;
+  const latest=runs.filter(other=>other.operation==='delegate'&&other.taskId===run.taskId&&other.goalId===run.goalId&&
+    other.agentTaskId===run.agentTaskId).sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)).at(-1);
+  // A delegate run can become succeeded only after its specialist result is saved and accepted.
+  return !!latest&&latest.status==='succeeded'&&Date.parse(latest.createdAt)>Date.parse(run.updatedAt)&&
+    Date.parse(latest.updatedAt)>=Date.parse(latest.createdAt)&&beforeClosure(latest.updatedAt,closure);
+}
+
+function eventIssues(data:ActivityData,runs:Run[],goal?:Goal,closure?:ActivityClosure) {
+  const events=data.events.filter(event=>beforeClosure(event.createdAt,closure));
+  const issues=projectToolIssues(events,runs);
+  const byRun=new Map<string,NodeRun[]>();
+  for(const record of data.records) {
+    if(record.taskId!==data.task.id||!beforeClosure(record.startedAt,closure))continue;
+    const records=byRun.get(record.runId)??[];
+    records.push(record);byRun.set(record.runId,records);
+  }
+  let recoverNode:ReturnType<typeof nodeRecoveryEvidence>|undefined;
+  let unresolvedSubmission=false,failed=false,executionFailed=false;
+  for(const run of runs) {
+    const records=(byRun.get(run.id)??[]).filter(record=>record.status==='failed'||record.status==='unknown');
+    const attempts:Array<NodeRun|undefined>=records.length?records:[undefined];
+    if(run.status==='unknown'&&records.length&&!records.some(record=>record.status==='unknown'||uncertainFailure(record.failure)))attempts.push(undefined);
+    for(const record of attempts) {
+      const failure=isExecutionFailure(record?.failure)?record.failure:isExecutionFailure(run.failure)&&
+        (!record||!run.failure.nodeId||record.nodeId===run.failure.nodeId)?run.failure:undefined;
+      const submissionUnknown=record?.status==='unknown'||(!record&&run.status==='unknown')||uncertainFailure(failure)||
+        record?.modelReceipt?.submission==='unknown'||(record?.modelReceipt?.submission==='sent'&&!rejectedByProvider(failure));
+      if(!record&&run.status!=='failed'&&!submissionUnknown)continue;
+      const nodeId=record?.nodeId??failure?.nodeId??run.nodeId;
+      const matchesFailureNode=!failure?.nodeId||failure.nodeId===nodeId;
+      const knownFailure=failure&&(failure.submission==='local'||failure.submission==='not_sent'||rejectedByProvider(failure));
+      let resolution:string|undefined;
+      if(!submissionUnknown) {
+        if(nodeId&&matchesFailureNode&&knownFailure) {
+          const result=(recoverNode??=nodeRecoveryEvidence(data,runs,closure))(nodeId,record?.finishedAt??run.updatedAt);
+          if(result==='executed')resolution='同一任务的此节点随后已成功产出当前结果，原失败记录保留。';
+          if(result==='reused')resolution='此节点随后成功选用了仍适用的已有结果，原失败记录保留。';
+        }else if(!nodeId&&(!failure||knownFailure)&&delegateRecovered(run,runs,closure))
+          resolution='同一专家任务随后成功完成，原失败记录保留。';
+      }
+      if(submissionUnknown)unresolvedSubmission=true;
+      else if(!resolution){
+        failed=true;
+        if(nodeId||!['chat','resume'].includes(run.operation))executionFailed=true;
+      }
+      issues.push({id:record?.id??run.id,code:failure?.code??(submissionUnknown?'REQUEST_UNCONFIRMED':'EXECUTION_FAILED'),
+        message:redactDiagnostic(failure?.message??record?.error??run.error??(submissionUnknown?'请求结果尚未确认，请先核实已有产物与请求记录。':'执行未完成，历史记录未提供具体原因。')),
+        state:resolution?'resolved':submissionUnknown||failure?'open':'unconfirmed',submission:submissionUnknown?'unknown':failure?.submission??'unknown',
+        phase:failure?.phase==='validation'?'preflight':'execution',runId:run.id,nodeId,createdAt:record?.startedAt??run.createdAt,
+        ...(resolution?{resolution}:{}),needsUserAction:!resolution&&(submissionUnknown||failure?.recovery==='human')});
     }
   }
-  return issues;
+  if(!unresolvedSubmission&&!closure&&goal&&goal.id===data.currentGoalId) {
+    const pending=data.runs.filter(run=>run.taskId===data.task.id&&run.status==='unknown'&&run.dispatchUnconfirmed===true);
+    if(pending.length) {
+      const runIds=new Set(runs.map(run=>run.id));
+      const fence=events.filter(event=>runIds.has(event.runId)&&event.type==='tool.failed'&&event.toolName==='run_nodes'&&
+        event.problem?.code==='EXECUTION_UNCONFIRMED'&&event.problem.submission==='unknown'&&
+        pending.some(run=>Date.parse(run.createdAt)<=Date.parse(event.createdAt))).at(-1);
+      const issue=fence&&issues.find(issue=>issue.id===toolIssueId(fence)&&issue.code===fence.problem?.code&&issue.submission==='unknown');
+      if(issue){issue.needsUserAction=true;unresolvedSubmission=true;}
+    }
+  }
+  return {issues,unresolvedSubmission,failed,executionFailed};
 }
 function outputsFor(data:ActivityData,runs:Run[],report?:DeliveryReport,goal?:Goal):ActivityOutput[] {
   const role=(id:string)=>goal?.acceptance?.items.find(i=>i.id===id)?.role;
@@ -145,19 +274,19 @@ function promptSourceIds(data:ActivityData,record:NodeRun,seen:Set<string>,field
     return [...assetIds(source.inputs),...Object.keys(source.inputs).flatMap(name=>promptSourceIds(data,source,seen,name))];
   });
 }
-function activityStatus(goal:Goal|undefined,runs:Run[],report:DeliveryReport|undefined,issues:ActivityIssue[],requiresDelivery:boolean):ActivityStatus {
+function activityStatus(goal:Goal|undefined,runs:Run[],report:DeliveryReport|undefined,outcomes:ReturnType<typeof eventIssues>,requiresDelivery:boolean):ActivityStatus {
   if(goal?.status==='stopped')return 'interrupted';
-  if(runs.some(r=>r.status==='unknown'))return 'needs_verification';
+  if(outcomes.unresolvedSubmission)return 'needs_verification';
   const active=runs.filter(r=>['queued','running'].includes(r.status));
   if(active.length)return report?.status==='reviewing'?'reviewing':active.every(r=>r.status==='queued')?'queued':'running';
   if(goal?.status==='waiting_user'||goal?.questions?.some(q=>q.status==='open'))return 'needs_input';
+  if(outcomes.executionFailed)return 'failed';
   if(report?.status==='needs_adjustment')return 'needs_adjustment';
   if(report?.status==='not_checked'||report?.status==='reviewing'||report?.status==='waiting_run')return 'not_checked';
   if(report?.status==='ready')return goal?.status==='completed'?'succeeded':'ready';
   if(goal?.status==='completed'&&!requiresDelivery&&successfulFinalReply(goal,runs))return 'succeeded';
-  if(runs.some(r=>r.status==='failed'))return 'failed';
-  if(!goal)return runs.every(r=>r.status==='succeeded')?'succeeded':runs.some(r=>r.status==='interrupted')?'interrupted':'needs_plan';
-  if(issues.some(i=>i.needsUserAction))return 'needs_input';
+  if(outcomes.failed)return 'failed';
+  if(!goal)return runs.some(r=>r.status==='interrupted')?'interrupted':'succeeded';
   return 'needs_plan';
 }
 
@@ -185,36 +314,50 @@ function frozenDelivery(closure:ActivityClosure) {
   return {...report,issues,items,status:'needs_plan' as const};
 }
 
+function reportSignature(goal:Goal, detail:ActivityDetail, graph:Workflow, report?:DeliveryReport):string {
+  const nodes=new Set([...detail.stages.flatMap(stage=>[...stage.nodeIds,...stage.attempts.map(attempt=>attempt.nodeId)]),
+    ...(goal.acceptance?.bindings.map(binding=>binding.nodeId)??[]),...detail.outputs.flatMap(output=>output.nodeId?[output.nodeId]:[])]);
+  const workflow=[...nodes].sort().map(id=>semanticAncestors(graph,id));
+  const significantRuns=detail.runs.filter(run=>!['chat','resume'].includes(run.operation)||['failed','interrupted','unknown'].includes(run.status));
+  const outputFacts=detail.outputs.map(({id,nodeId,kind,version,value,missing})=>({id,nodeId,version:kind==='file'?version:undefined,value,missing}));
+  const issueFacts=detail.issues.map(({createdAt:_createdAt,...issue})=>issue);
+  const questionFacts=detail.openQuestions.map(({id,text,options,nodeIds})=>({id,text,options,nodeIds}));
+  // Ordinary coordinator completion and freezing a ready report preserve the evidence summarized in that turn.
+  const outcome=['waiting_user','stopped','failed'].includes(goal.status)?goal.status:undefined;
+  const facts={goalId:goal.id,requirement:goal.requirement,requirements:report?.requirements??detail.requirements,acceptance:goal.acceptance,
+    constraints:goal.constraints,outcome,workflow,currentInputsChanged:detail.currentInputsChanged,
+    runs:significantRuns.map(({id,nodeId,operation,status})=>({id,nodeId,operation,status})),
+    outputs:outputFacts,issues:issueFacts,questions:questionFacts,unresolvedSubmission:detail.unresolvedSubmission,
+    delivery:detail.delivery&&report?{status:report.status,items:report.items,issues:report.issues,observations:report.session?.observations}:undefined};
+  return createHash('sha256').update(canonical(facts)).digest('hex');
+}
+
 export function projectActivity(data:ActivityData,goal?:Goal,legacyRun?:Run):ActivityDetail {
   const closure=goal?data.closures?.[goal.id]:undefined;
   goal=closure?.goal??goal;
   if(goal)goal=closure?.projectedPlan?{...goal,plan:closure.projectedPlan}:projectGoal(goal,{...data.task,graph:closure?.graph??data.task.graph},
     data.runs,data.captured??new Map(),closure?data.records.map(({stale,...record})=>record):data.records);
-  const runs=data.runs.filter(r=>associated(data,r,goal,legacyRun));
+  const runs=data.runs.filter(r=>associated(data,r,goal,legacyRun)&&beforeClosure(r.createdAt,closure));
   const report=(closure&&frozenDelivery(closure))??(goal?data.reports[goal.id]:undefined);
-  const issues=eventIssues(data,runs);
+  const outcomes=eventIssues(data,runs,goal,closure);
+  const {issues,unresolvedSubmission}=outcomes;
   const requiresDelivery=!!goal&&(!!goal.acceptance||report?.acceptanceRevision!=null||goalImageWorkRequired(data.task,goal,data.goals,data.runs,data.captured??new Map(),data.workspaceEvents)||data.records.some(n=>runs.some(r=>r.id===n.runId)&&n.nodeType.startsWith('image.')));
   for(const issue of requiresDelivery?report?.issues??[]:[]) {
-    if(issue.code==='EXECUTION_PENDING'||issue.code==='EXECUTION_UNKNOWN'&&runs.some(r=>r.status==='unknown'))continue;
-    issues.push({id:`delivery:${issue.code}:${issue.itemId??''}:${issue.batchId??''}`,code:issue.code,message:redactDiagnostic(issue.message),state:'open',submission:'unknown',phase:'review',needsUserAction:!runs.some(r=>['queued','running'].includes(r.status)),createdAt:goal?.updatedAt??legacyRun!.updatedAt});
+    if(issue.code==='EXECUTION_PENDING'||issue.code==='EXECUTION_UNKNOWN'&&unresolvedSubmission)continue;
+    issues.push({id:`delivery:${issue.code}:${issue.itemId??''}:${issue.batchId??''}`,code:issue.code,message:redactDiagnostic(issue.message),state:'open',submission:'unknown',phase:'review',needsUserAction:false,createdAt:goal?.updatedAt??legacyRun!.updatedAt});
   }
   const outputs=outputsFor(data,runs,report,goal);
   const currentCount=report?.items.length?new Set(report.items.flatMap(i=>i.outputs.map((o,index)=>o.assetId??`text:${i.id}:${o.nodeId}:${o.output}:${index}`))).size:outputs.length;
   const pendingFor=(g:Goal)=>data.runs.some(r=>associated(data,r,g)&&['queued','running','unknown'].includes(r.status));
-  const ended=!!goal&&(goal.status==='stopped'||goal.status==='completed'&&!pendingFor(goal)&&(!!closure||(requiresDelivery?report?.status==='ready':successfulFinalReply(goal,runs))));
+  const ended=!!goal&&(goal.status==='stopped'||goal.status==='completed'&&!unresolvedSubmission&&!pendingFor(goal)&&(!!closure||(requiresDelivery?report?.status==='ready':successfulFinalReply(goal,runs))));
   const other=data.goals.find(g=>g.id===data.currentGoalId&&g.id!==goal?.id&&g.status!=='stopped'&&(g.status!=='completed'||pendingFor(g)));
   const requirement=goal?.requirement??legacyRun?.message??'历史执行记录';
-  const status=activityStatus(goal,runs,report,issues,requiresDelivery);
-  if(status==='failed') {
-    const currentFailure=issues.filter(i=>i.phase!=='review'&&runs.some(run=>run.id===i.runId&&run.status==='failed')).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];
-    if(currentFailure){currentFailure.state='open';currentFailure.needsUserAction=true;}
-  }
-  if(status==='succeeded'||status==='ready')for(const issue of issues)if(issue.state==='open'&&issue.submission==='not_sent') {issue.state='unconfirmed';issue.needsUserAction=false;}
+  const status=activityStatus(goal,runs,report,outcomes,requiresDelivery);
   const canContinue=!!goal&&ended&&!other;
   const currentInputsChanged=!!closure&&[...new Set(outputs.flatMap(o=>o.nodeId?[o.nodeId]:[]).concat(goal?.acceptance?.bindings.map(b=>b.nodeId)??[]))].some(id=>nodeResultIsStale(closure.graph,data.task.graph,id));
   const reviewReport=goal?data.reports[goal.id]??report:report;
   const identities=(r:DeliveryReport|undefined)=>JSON.stringify(r?.items.flatMap(i=>i.outputs.filter(o=>o.assetId).map(o=>[o.assetId,o.version])).sort());
-  const reviewAvailable=!!goal&&!!reviewReport?.batches.length&&!other&&!pendingFor(goal)&&!goal.questions?.some(q=>q.status==='open')&&!currentInputsChanged&&identities(reviewReport)===identities(report)&&!['waiting_run','needs_plan'].includes(reviewReport.status);
+  const reviewAvailable=!!goal&&!!reviewReport?.batches.length&&!other&&!unresolvedSubmission&&!pendingFor(goal)&&!goal.questions?.some(q=>q.status==='open')&&!currentInputsChanged&&identities(reviewReport)===identities(report)&&!['waiting_run','needs_plan'].includes(reviewReport.status);
   const taskRuns=runs.map(r=>({id:r.id,taskId:r.taskId,goalId:r.goalId,operation:r.operation,status:r.status,inputRevision:r.inputRevision,createdAt:r.createdAt,updatedAt:r.updatedAt,parentRunId:r.parentRunId,nodeId:r.nodeId,...(r.error?{error:redactDiagnostic(r.error)}:{})}));
   const stages=(goal?.plan??[]).filter((p):p is Record<string,unknown>=>!!p&&typeof p==='object').map((p,i):ActivityStage=>{
     const runIds=Array.isArray(p.runIds)?p.runIds.filter((id):id is string=>typeof id==='string'&&runs.some(r=>r.id===id)):[];
@@ -222,13 +365,15 @@ export function projectActivity(data:ActivityData,goal?:Goal,legacyRun?:Run):Act
     return {id:String(p.id??i),title:String(p.title??'处理阶段'),titleSource:p.titleSource==='system'||p.title==null?'system':'plan',status:runIds.length?String(p.status??'not_recorded'):'not_recorded',...(typeof p.reason==='string'?{reason:redactDiagnostic(p.reason)}:{}),runIds,nodeIds,attempts:stageAttempts(data,runIds,nodeIds)};
   });
   if(!stages.length)for(const run of runs)stages.push({id:run.id,title:({chat:'理解与沟通',execute:'执行画布',resume:'检查与跟进',delegate:'子任务',extract:'读取素材',generate:'制作图像',export:'导出成果'} as const)[run.operation],titleSource:'system',status:run.status,runIds:[run.id],nodeIds:run.nodeId?[run.nodeId]:[],attempts:stageAttempts(data,[run.id],run.nodeId?[run.nodeId]:[])});
-  return {id:goal?'goal:'+goal.id:'legacy:'+legacyRun!.id,goalId:goal?.id,title:requirement.slice(0,60),requirement,status,legacy:!goal,createdAt:goal?.createdAt??legacyRun!.createdAt,updatedAt:runs.map(r=>r.updatedAt).concat(goal?.updatedAt??[]).sort().at(-1)??legacyRun!.updatedAt,
-    outputCount:currentCount,pendingIssueCount:issues.filter(i=>i.needsUserAction).length+(goal?.questions?.filter(q=>q.status==='open').length??0),resolvedIssueCount:issues.filter(i=>i.state==='resolved').length,unresolvedSubmission:runs.some(r=>r.status==='unknown'),
+  const detail:ActivityDetail={id:goal?'goal:'+goal.id:'legacy:'+legacyRun!.id,goalId:goal?.id,title:requirement.slice(0,60),requirement,status,legacy:!goal,createdAt:goal?.createdAt??legacyRun!.createdAt,updatedAt:runs.map(r=>r.updatedAt).concat(goal?.updatedAt??[]).sort().at(-1)??legacyRun!.updatedAt,
+    outputCount:currentCount,pendingIssueCount:issues.filter(i=>i.needsUserAction).length+(goal?.questions?.filter(q=>q.status==='open').length??0),resolvedIssueCount:issues.filter(i=>i.state==='resolved').length,unresolvedSubmission,
     canStop:!!goal&&goal.id===data.currentGoalId&&!ended,canContinue,continueBlockedReason:other?'当前项目还有未结束的任务，请先查看当前任务。':!canContinue?'任务尚未结束，补充指令会继续当前任务。':undefined,continuedFromGoalId:goal?.continuedFromGoalId,blockingActivityId:other?'goal:'+other.id:undefined,
     requirements:report?.requirements.map(r=>({messageId:r.messageId,text:r.text}))??data.task.messages.filter(m=>m.role==='user'&&runs.some(r=>r.id===m.runId)).map(m=>({messageId:m.id,text:m.text})),
     runs:taskRuns,stages,outputs,sources:activitySources(data,runs,outputs),issues,openQuestions:goal?.questions?.filter(q=>q.status==='open')??[],delivery:requiresDelivery&&report?safeDelivery(report):undefined,
     review:goal&&reviewReport?{available:reviewAvailable,scopeHash:reviewReport.scopeHash,blockedReason:reviewAvailable?undefined:other?'请先查看当前未结束任务。':currentInputsChanged||identities(reviewReport)!==identities(report)?'当前输入或成果版本已变化，不能按旧版本范围直接复查。':'当前没有可检查的图片范围，或仍有问题/执行结果需要核实。',outputs:outputs.filter((o):o is ActivityOutput&{assetId:string}=>!!o.assetId&&o.mimeType.startsWith('image/')&&reviewReport.items.some(i=>i.outputs.some(item=>item.assetId===o.assetId))).map(o=>({assetId:o.assetId,version:o.version,filename:o.filename}))}:undefined,
     historyFrozen:!!closure,currentInputsChanged,notices:[...(!closure&&goal&&goal.id!==data.currentGoalId?['该历史任务尚无冻结的交付记录，检查结果按现有证据显示。']:[]),...(eventsMissing(data,runs)?['部分历史工具记录未保存具体原因。']:[])]};
+  if(goal)detail.reportSignature=reportSignature(goal,detail,closure?.graph??data.task.graph,report);
+  return detail;
 }
 function eventsMissing(data:ActivityData,runs:Run[]) {return data.events.some(e=>e.type==='tool.failed'&&!e.problem&&runs.some(r=>r.id===e.runId));}
 function stageAttempts(data:ActivityData,runIds:string[],nodeIds:string[]) {

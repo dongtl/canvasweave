@@ -56,7 +56,7 @@ try{
  const unknown={...detail,status:'needs_verification',unresolvedSubmission:true,pendingIssueCount:1,issues:[{id:'unknown',code:'MODEL_TIMEOUT',state:'open',submission:'unknown',phase:'execution',message:'Synthetic unconfirmed request',createdAt:new Date().toISOString(),needsUserAction:true}]};
  await page.route(`**/api/tasks/${id}/activities/**`,route=>route.fulfill({json:unknown}));
  await page.getByRole('button',{name:'任务记录',exact:true}).click();await page.locator('.activity-table-row').first().click();await page.getByRole('heading',{name:'任务记录',exact:true}).waitFor({state:'hidden'});
- const banner=page.getByRole('status').filter({has:page.getByText('先核实原请求的结果',{exact:true})});await banner.waitFor();const before=writes.filter(r=>r.path.endsWith('/chat')||r.path.endsWith('/runs')).length;
+ const banner=page.getByRole('region',{name:'本轮处理与下一步',exact:true}).filter({has:page.getByText('先核实原请求的结果',{exact:true})});await banner.waitFor();const before=writes.filter(r=>r.path.endsWith('/chat')||r.path.endsWith('/runs')).length;
  await banner.getByRole('button',{name:'核实原请求',exact:true}).click();await page.locator('.activity-detail-tabs').waitFor();assert.equal(writes.filter(r=>r.path.endsWith('/chat')||r.path.endsWith('/runs')).length,before);
  await page.screenshot({path:join(runtime.out,'recovery-unknown.png')});checks.push('unconfirmed outcome action only reads original records and never submits new generation');
  await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth),false);await page.screenshot({path:join(runtime.out,'mobile.png')});

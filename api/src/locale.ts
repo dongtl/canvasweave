@@ -43,6 +43,8 @@ const messages:Record<string,string>={
   DOWNLOAD_TOO_LARGE:'This download exceeds the limit of 5000 files, 256 MiB per file or 1 GiB total. Download smaller batches.',
   DOWNLOAD_FAILED:'The files could not be packaged. No archive was created. Retry the download.',
   DOWNLOAD_CANCELLED:'The download was cancelled.',
+  TASK_SUMMARY_STALE:'The task facts changed before the summary could be saved. Refresh the activity for the current results.',
+  INVALID_SUMMARY_EVIDENCE:'The task summary evidence is invalid.',
   DELIVERY_REVIEW_ONLY:'This turn reviews existing results only. It cannot change the goal, plan, constraints or acceptance criteria.',
   MODEL_SETTINGS_CONFLICT:'Model choices changed elsewhere. Your draft is preserved. Reload, compare the latest choices and confirm before saving.',
   MODEL_CATALOG_CHANGED:'The model catalog changed. Reload and confirm the selection again.',
@@ -83,6 +85,7 @@ const messages:Record<string,string>={
   UNAUTHORIZED:'This request is not authorized. Check the service connection settings.',
   REQUEST_BODY_TOO_LARGE:'The JSON request exceeds the 1 MiB transport limit. No content was saved or truncated. Upload larger source materials as files; this limit is separate from the model context window.',
   FILE_TOO_LARGE:'The upload exceeds the allowed size. Choose a smaller file or split the upload.',
+  INVALID_MULTIPART:'The upload is incomplete or malformed and was not saved. Select the files again and retry the upload.',
   UNSUPPORTED_FILE_TYPE:'This file type is not supported. Choose a supported document or image file.',
   INTERNAL_ERROR:'The request could not be completed. Check the latest project and activity status. If the problem continues, share the request ID for troubleshooting.'
 };

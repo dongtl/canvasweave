@@ -7,12 +7,12 @@ import { isDeepStrictEqual } from 'node:util';
 import {canvasAuthority,executeCanvasCommand,hasUnresolvedCanvasEdit,unresolvedEditMessage,type CanvasCommand} from './canvas-store.js';
 import {imageAsset,withSelection} from './canvas-images.js';
 import {pinnedAncestors,updatePlan} from './canvas-updates.js';
-import {loadNodeRecords,loadRunEvidence,readCanvas} from './node-records.js';
+import {loadNodeRecords,loadRunEvidence,markUnconfirmedDispatch,readCanvas,unconfirmedDispatchRuns} from './node-records.js';
 import {workflowArrayIndex} from './contracts.js';
 import type { Asset, AssetRef, ChatRequest, Goal, GoalQuestion, ConversationEvent, Locale, NodeRun, Run, Task, WorkflowResource, ExecuteRequest, StartDeliverySession, RecordDeliveryObservation, RecordDeliveryReview } from './contracts.js';
 import type {DeliveryScopeChangedDetails,ExecutionFailure} from './contracts.js';
 import {executionNodeIds,resolveChatRefs, resolveCanvasChatRefs,normalizeGoalPlan,projectGoal,linkExecution,assertGoalComplete,successfulFinalReply} from './conversation-state.js';
-import { ApiError, applyOperations, object, uuid, now, validateAssetValues, validateMaterialRefs, type ConversationEventInput } from './domain.js';
+import { ApiError, applyOperations, object, uuid, now, validateAssetValues, validateMaterialRefs, type ConversationEventInput,type SummaryEvidence } from './domain.js';
 import { nodeResultIsStale } from './workflow-staleness.js';
 import { SQLiteDb, type Db, type Row } from './database.js';
 import { migrateDatabase } from './migrations.js';
@@ -23,8 +23,8 @@ import {validateWorkspaceReferences} from './workspace-references.js';
 import {assetIds,admitImageExecution, applyAcceptance, deliveryRecords} from './acceptance.js';
 import {deriveDeliveryReport, executionImageNodeIds, goalImageWorkRequired, isImageNode, type DeliveryData} from './delivery.js';
 import {claimDeliverySession, closeDeliveryOwner, deliveryHistory, saveDeliveryObservation, saveDeliveryReview, sessionView} from './delivery-store.js';
-import {listActivities,activityDetail,activityDiagnostics,type ActivityQuery} from './activity-store.js';
-import {executionEvidenceScope,projectToolIssues} from './activity.js';
+import {listActivities,activityDetail,activityDiagnostics,loadActivityData,type ActivityQuery} from './activity-store.js';
+import {executionEvidenceScope,projectActivity,projectToolIssues} from './activity.js';
 import {normalizeLocale} from './locale.js';
 import {ModelService,requiredModelPurposes,localModelSnapshot} from './models.js';
 import type {ModelCheck,ModelCheckRequest} from './contracts.js';
@@ -106,7 +106,7 @@ export class Store {
     return this.db.transaction(async db=>{
       const task=await this.readTask(db,taskId),workspace=await readWorkspace(db,taskId);
       const {runs,captured}=await loadRunEvidence(db,taskId);
-      await this.markUnconfirmedDispatch(db,taskId,runs);
+      await markUnconfirmedDispatch(db,taskId,runs);
       for(const run of runs)if(run.operation==='execute'&&run.imageNodeIds===undefined&&captured.has(run.id))
         run.imageNodeIds=executionImageNodeIds(captured.get(run.id)!,run);
       const state=await readCanvas(db,task,runs,{captured,workspace});
@@ -607,9 +607,21 @@ export class Store {
       throw new ApiError(409,'RUN_FINISHED','上级运行已结束，无法继续修改项目');
     return writer;
   }
-  async updateTask(id: string, expectedRevision: number, update: (task: Task, assets: Asset[]) => Promise<Task> | Task,writerId?:string): Promise<Task> {
+  private async assertCurrentSummaryEvidence(db:Db,taskId:string,owner:Run|undefined,evidence:SummaryEvidence) {
+    const stale=()=>new ApiError(409,'TASK_SUMMARY_STALE','任务事实已变化，请重新读取当前结果。');
+    if(!owner||owner.taskId!==taskId||owner.goalId!==evidence.goalId||!['chat','resume'].includes(owner.operation))throw stale();
+    const data=await loadActivityData(db,taskId);
+    const goal=data.goals.find(goal=>goal.id===evidence.goalId);
+    if(data.currentGoalId!==evidence.goalId||!goal||projectActivity(data,goal).reportSignature!==evidence.signature)throw stale();
+  }
+  async updateTask(id: string, expectedRevision: number, update: (task: Task, assets: Asset[]) => Promise<Task> | Task,writerId?:string,
+    summary?:{runId:string;evidence:SummaryEvidence}): Promise<Task> {
     return this.db.transaction(async db=>{
       const current=await this.lockedTask(db,id);
+      if(summary) {
+        const owner=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=?`,[summary.runId]));
+        await this.assertCurrentSummaryEvidence(db,id,owner,summary.evidence);
+      }
       const writer=await this.assertAgentWriter(db,id,writerId);
       await checkRevision(db,current,expectedRevision);
       const assets=await this.assetsFor(db,id);
@@ -679,14 +691,8 @@ export class Store {
       if(row.captured_graph) run.imageNodeIds=executionImageNodeIds(JSON.parse(row.captured_graph),run);
       return run;
     });
-    await this.markUnconfirmedDispatch(db,taskId,runs);
+    await markUnconfirmedDispatch(db,taskId,runs);
     return runs;
-  }
-  private async markUnconfirmedDispatch(db:Db,taskId:string,runs:Run[]) {
-    const pending=runs.filter(run=>run.status==='unknown'&&executionOperation(run.operation));
-    if(!pending.length)return;
-    const unidentified=new Set((await this.unconfirmedDispatchRuns(db,taskId)).map(row=>String(row.id)));
-    for(const run of pending)run.dispatchUnconfirmed=unidentified.has(run.id);
   }
   async getRun(id: string): Promise<Run | undefined> {
     const row=await this.db.one(`SELECT body,status FROM ${this.db.table('media_workflow_runs')} WHERE id=? AND task_id IN (${this.activeTaskIds()})`,[id]);
@@ -773,13 +779,17 @@ export class Store {
   async appendConversationEvent(taskId:string,runId:string,input:ConversationEventInput):Promise<{event:ConversationEvent;created:boolean}> {
     return this.db.transaction(async db=>{
       const task=await this.lockedTask(db,taskId);
-      const run=await db.one(`SELECT task_id FROM ${db.table('media_workflow_runs')} WHERE id=?`,[runId]);
+      const run=await db.one(`SELECT task_id,body FROM ${db.table('media_workflow_runs')} WHERE id=?`,[runId]);
       if(!run||run.task_id!==taskId)throw new ApiError(404,'RUN_NOT_FOUND','Run does not belong to this task');
       const previous=parse<ConversationEvent>(await db.one(`SELECT body FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=? AND id=?`,[taskId,input.id]));
       if(previous) {
         const {taskId:_task,runId:oldRun,sequence:_sequence,createdAt:_created,...oldInput}=previous;
         if(oldRun!==runId||!isDeepStrictEqual(oldInput,input))throw new ApiError(409,'EVENT_CONFLICT','Event id already refers to another payload');
         return {event:previous,created:false};
+      }
+      if(input.summaryEvidence) {
+        const owner=JSON.parse(run.body) as Run;
+        await this.assertCurrentSummaryEvidence(db,taskId,owner,input.summaryEvidence);
       }
       if(input.nodeIds?.some(id=>!task.graph.nodes.some(n=>n.id===id)))throw new ApiError(400,'INVALID_EVENT','Canvas focus contains an unknown node');
       if(input.modelObservation){
@@ -936,16 +946,7 @@ export class Store {
     return parse<Run>(await this.db.one(`SELECT body FROM ${this.db.table('media_workflow_runs')} WHERE status='queued' AND task_id IN (${this.activeTaskIds()})${filter} AND id NOT IN (SELECT run_id FROM ${this.db.table('media_workflow_run_requests')} WHERE request_id LIKE 'delegate-wait:%') ORDER BY created_at,id LIMIT 1`));
   }
   private async unconfirmedDispatch(db:Db,taskId:string) {
-    return (await this.unconfirmedDispatchRuns(db,taskId))[0];
-  }
-  private async unconfirmedDispatchRuns(db:Db,taskId:string) {
-    // Until the original execution reports back it may still reach any later node in its graph.
-    // Fresh edit commands also allocate fresh node IDs, so node ID alone cannot fence a duplicate.
-    return db.many(`SELECT r.id FROM ${db.table('media_workflow_runs')} r WHERE r.task_id=? AND r.status='unknown'
-      AND r.operation NOT IN ('chat','resume','delegate') AND (
-        NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_run_events')} e WHERE e.run_id=r.id AND e.status='unknown' AND e.reason='agent_completion')
-        OR (NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_run_events')} e WHERE e.run_id=r.id AND e.reason='provider_scope_identified')
-          AND NOT EXISTS (SELECT 1 FROM ${db.table('media_workflow_node_runs')} n WHERE n.run_id=r.id AND n.status IN ('running','unknown'))))`,[taskId]);
+    return (await unconfirmedDispatchRuns(db,taskId))[0];
   }
   async claimRun(id: string): Promise<boolean> {
     return this.db.transaction(async db=>{

@@ -158,7 +158,9 @@ class ReviewRegressions(unittest.TestCase):
         snap,w,run=state(kind='tool.json.parse',failure=failure())
         snap['runs'].append({'id':'fixed','parentRunId':'resume','operation':'execute','goalId':'goal','status':'succeeded'})
         snap['nodeRuns'].append({'id':'ok','runId':'fixed','nodeId':'image','nodeType':'tool.json.parse','status':'succeeded','outputs':{'data':{'ok':True}}})
-        result=resume_context(snap,w,run)
+        self.assertEqual(resume_context(snap,w,run)['mode'],'repair')
+        result=resume_context(snap,w,run,activity_reader=lambda task,goal:{
+            'goalId':'goal','issues':[{'id':'record','runId':'child','state':'resolved'}]})
         self.assertEqual(result['mode'],'continue');self.assertIn('image',result['successfulNodeIds']);self.assertEqual(result['triggerRunIds'],['child'])
 
     def test_unverified_reply_uses_persisted_question_and_findings_without_false_completion(self):

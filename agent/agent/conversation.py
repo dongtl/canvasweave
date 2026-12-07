@@ -149,6 +149,7 @@ class DeepConversation:
                 delivery_context: Callable | None = None,
                 delivery_report_context: Callable | None = None, delivery_review_only: bool = False,
                 recovery_context: Callable | None = None, delivery_completion: Callable | None = None,
+                on_summary_ready: Callable | None = None, activity_context: Callable | None = None,
                 context_refs: list[dict] | None = None, canvas_context: list[dict] | None = None,
                 locale: str | None = None) -> str:
         """Feed the current user message once; import old API history only on first checkpoint."""
@@ -238,17 +239,21 @@ class DeepConversation:
                       'middleware': [ToolErrorMiddleware(on_error=recover_tool_error), ToolOutputRecoveryMiddleware(emit), ModelContextMiddleware(self.model, backend, self.model_context, emit),
                                      SkillReadAuditMiddleware(files, skill_versions, on_skill_read)]}]
         delivery_middleware = []
+        model_context = ModelContextMiddleware(self.model, backend, self.model_context, emit,
+            current_data=lambda: current.latest, refresh_data=current.refresh,
+            standalone_request=lambda: bool(delivery_middleware and getattr(delivery_middleware[0], 'summary_prompt', None)))
         if delivery_report_context:
             delivery_middleware.append(AuthoritativeDeliveryMiddleware(delivery_report_context, delivery_review_only,
-                recovery_context, emit, locale, completion=delivery_completion))
+                recovery_context, emit, locale, completion=delivery_completion, request_text=message,
+                fits_budget=model_context.fits_budget, activity_context=activity_context, run_id=run_id))
         elif recovery_context:
-            delivery_middleware.append(AuthoritativeDeliveryMiddleware(lambda force=False:None, recovery_context=recovery_context, emit=emit, locale=locale))
+            delivery_middleware.append(AuthoritativeDeliveryMiddleware(lambda force=False:None, recovery_context=recovery_context, emit=emit, locale=locale, request_text=message, fits_budget=model_context.fits_budget, run_id=run_id))
         elif delivery_context:
             delivery_middleware.append(ImageDeliveryReviewMiddleware(delivery_context, emit))
         agent = create_deep_agent(
             model=self.model, tools=tools, system_prompt=SYSTEM_PROMPT + '\n\n' + CANVAS_PROTOCOL + '\n\n' + instruction_text + language_policy,
             backend=backend, skills=['/active-skills/'], subagents=subagents,
-            middleware=[ToolErrorMiddleware(on_error=recover_tool_error), ToolOutputRecoveryMiddleware(emit), ModelContextMiddleware(self.model, backend, self.model_context, emit, current_data=lambda: current.latest, refresh_data=current.refresh),
+            middleware=[ToolErrorMiddleware(on_error=recover_tool_error), ToolOutputRecoveryMiddleware(emit), model_context,
                         SkillReadAuditMiddleware(files, skill_versions, on_skill_read),
                         RefreshResourcesMiddleware(files), current,
                         *delivery_middleware],
@@ -321,5 +326,25 @@ class DeepConversation:
         if not response.strip():
             raise ModelOutputError('模型未给出有效的最终答复，本轮未完成；请检查已保留的任务进度。')
         if delivery_middleware:
+            if getattr(delivery_middleware[0], 'reported', False):
+                reporter = delivery_middleware[0]
+                marker = {'type': 'status', 'toolName':'delivery.task_summary',
+                          'text':'Task summary' if locale == 'en' else '本轮任务总结'}
+                if reporter.summary_evidence:
+                    marker['summaryEvidence'] = reporter.summary_evidence
+                if on_summary_ready:
+                    def revalidate(text):
+                        ensure_running()
+                        checked = reporter.revalidate_summary(text)
+                        if reporter.summary_evidence:
+                            marker['summaryEvidence'] = reporter.summary_evidence
+                        else:
+                            marker.pop('summaryEvidence', None)
+                        if checked != text:
+                            last = agent.get_state(config).values['messages'][-1]
+                            agent.update_state(config, {'messages': [last.model_copy(update={'content':checked})]})
+                        return checked
+                    on_summary_ready(revalidate)
+                emit(marker)
             emit({'type': 'text.delta', 'text': response})
         return response

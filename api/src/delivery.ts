@@ -223,7 +223,7 @@ export function deriveDeliveryReport(data:DeliveryData):DeliveryReport {
       if(check.kind==='visual') {
         const review = reviewVerdict(batches,session,item.id,check.id);
         if(check.scope==='sources'&&review.verdict!=='failed'&&planned.some(image=>image.item.id===item.id&&!image.sources.length))
-          return {...check,verdict:'not_checked',findings:[...review.findings,'至少一张交付图没有可核对的实际参考图']};
+          return {...check,verdict:'not_checked',systemFindingCode:'ACTUAL_REFERENCE_MISSING',findings:[...review.findings,'至少一张交付图没有可核对的实际参考图']};
         return {...check,...review};
       }
       const verdict = structural.get(item.id)!.get(check.id)!;

@@ -69,6 +69,7 @@ export interface ResultRef { assetId: string; nodeId: string; version: number }
 export interface Message { id: string; role: 'user' | 'assistant' | 'system'; text: string; refs: ResultRef[]; createdAt: string; runId?: string; contextRefs?: AssetRef[]; canvasContext?: CanvasChatRef[]; replyTo?: string }
 export interface ConversationEvent {
   modelObservation?:ModelObservation;
+  summaryEvidence?:{goalId:string;signature:string};
   id: string; taskId: string; runId: string; sequence: number;
   type: 'text.delta' | 'tool.started' | 'tool.completed' | 'tool.failed' | 'canvas.focus' | 'status';
   text?: string; toolName?: string; toolCallId?: string; relatedRunId?: string; commandId?: string; nodeIds?: string[]; createdAt: string;
@@ -156,7 +157,9 @@ export interface DeliveryOutput {
   nodeId:string; output:string; assetId?:string; version?:number|string; sourceHash?:string; mimeType?:string; value?:unknown;
 }
 export interface DeliveryItem {
-  id:string;description:string;outputs:DeliveryOutput[];checks:Array<AcceptanceCheck&{verdict:DeliveryVerdict;findings:string[]}>;
+  id:string;description:string;outputs:DeliveryOutput[];
+  /** The system finding, when present, is appended as the last finding. */
+  checks:Array<AcceptanceCheck&{verdict:DeliveryVerdict;findings:string[];systemFindingCode?:'ACTUAL_REFERENCE_MISSING'}>;
   status:DeliveryStatus;findings:string[];
 }
 export interface DeliverySession {
@@ -188,7 +191,7 @@ export interface ActivityOutput {id:string;kind:'file'|'text';assetId?:string;va
 export interface ActivityStage {id:string;title:string;titleSource?:'system'|'plan';status:string;reason?:string;runIds:string[];nodeIds:string[];attempts:Array<{id:string;runId:string;nodeId:string;nodeType:string;status:string;startedAt:string;inputs:string;config:string;outputs:string}>}
 export type ActivityDelivery=Pick<DeliveryReport,'goalId'|'status'|'scopeHash'|'items'|'issues'>;
 export interface ActivitySummary {id:string;goalId?:string;title:string;requirement:string;status:ActivityStatus;legacy:boolean;outputCount:number;pendingIssueCount:number;resolvedIssueCount:number;unresolvedSubmission:boolean;createdAt:string;updatedAt:string;canStop:boolean;canContinue:boolean;continueBlockedReason?:string;continuedFromGoalId?:string}
-export interface ActivityDetail extends ActivitySummary {requirements:Array<{messageId:string;text:string}>;runs:Run[];stages:ActivityStage[];outputs:ActivityOutput[];sources:ActivitySource[];issues:ActivityIssue[];openQuestions:GoalQuestion[];delivery?:ActivityDelivery;historyFrozen:boolean;currentInputsChanged:boolean;notices:string[];blockingActivityId?:string;review?:{available:boolean;blockedReason?:string;scopeHash:string;outputs:Array<{assetId:string;version:number|string;filename:string}>}}
+export interface ActivityDetail extends ActivitySummary {reportSignature?:string;requirements:Array<{messageId:string;text:string}>;runs:Run[];stages:ActivityStage[];outputs:ActivityOutput[];sources:ActivitySource[];issues:ActivityIssue[];openQuestions:GoalQuestion[];delivery?:ActivityDelivery;historyFrozen:boolean;currentInputsChanged:boolean;notices:string[];blockingActivityId?:string;review?:{available:boolean;blockedReason?:string;scopeHash:string;outputs:Array<{assetId:string;version:number|string;filename:string}>}}
 export interface ActivityList {activities:ActivitySummary[];nextCursor?:string}
 export type ModelPurpose = 'main'|'vision'|'imageGenerate'|'imageEdit';
 export type ModelBindings = Record<ModelPurpose,string|null>;

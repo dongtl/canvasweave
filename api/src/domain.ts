@@ -317,7 +317,13 @@ export function makeMessage(role: Message['role'], text: string, refs: ResultRef
   return { id: uuid(), role, text, refs, createdAt: now(), ...(runId?{runId}:{}) };
 }
 
-export type ConversationEventInput = Pick<ConversationEvent,'id'|'type'|'text'|'toolName'|'toolCallId'|'relatedRunId'|'commandId'|'nodeIds'|'problem'|'resolvesToolCallIds'|'resolutionScope'|'readAssets'|'modelObservation'>;
+export type ConversationEventInput = Pick<ConversationEvent,'id'|'type'|'text'|'toolName'|'toolCallId'|'relatedRunId'|'commandId'|'nodeIds'|'problem'|'resolvesToolCallIds'|'resolutionScope'|'readAssets'|'modelObservation'|'summaryEvidence'>;
+export type SummaryEvidence=NonNullable<ConversationEvent['summaryEvidence']>;
+export function validateSummaryEvidence(evidence:unknown):SummaryEvidence {
+  if(!object(evidence)||!nonempty(evidence.goalId,128)||typeof evidence.signature!=='string'||!/^[a-f0-9]{64}$/.test(evidence.signature))
+    throw new ApiError(400,'INVALID_SUMMARY_EVIDENCE','任务总结依据无效');
+  return {goalId:evidence.goalId,signature:evidence.signature};
+}
 function validateModelObservation(raw:unknown):NonNullable<ConversationEvent['modelObservation']>{
   const hex=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
   if(!object(raw)||Object.keys(raw).some(k=>!['id','snapshotId','profileId','requestedProvider','requestedModel','evidenceBoundary','images','status','submission','observation','providerRequestId'].includes(k))||
@@ -360,6 +366,12 @@ function scopeChangeDetails(raw:unknown):DeliveryScopeChangedDetails|undefined {
 export function validateConversationEvent(value: unknown): ConversationEventInput {
   if (!object(value) || !nonempty(value.id,128) || !['text.delta','tool.started','tool.completed','tool.failed','canvas.focus','status'].includes(String(value.type))) fail('INVALID_EVENT','Conversation event is invalid');
   const input=value as Record<string,unknown>;
+  let summaryEvidence:ConversationEvent['summaryEvidence'];
+  if(input.summaryEvidence!==undefined) {
+    if(input.type!=='status'||input.toolName!=='delivery.task_summary')
+      throw new ApiError(400,'INVALID_SUMMARY_EVIDENCE','任务总结依据无效');
+    summaryEvidence=validateSummaryEvidence(input.summaryEvidence);
+  }
   const modelObservation=input.modelObservation===undefined?undefined:validateModelObservation(input.modelObservation);
   if(modelObservation&&input.type!=='status')fail('INVALID_MODEL_OBSERVATION','视觉观察必须单独登记');
   if(input.text!==undefined && typeof input.text!=='string') fail('INVALID_EVENT','Event text is invalid');
@@ -390,5 +402,5 @@ export function validateConversationEvent(value: unknown): ConversationEventInpu
       const ref=raw as NonNullable<ConversationEvent['readAssets']>[number];return {assetId:ref.assetId,kind:ref.kind,...(ref.version!==undefined?{version:ref.version}:{}),...(ref.sha256?{sha256:ref.sha256}:{})};
     });
   }
-  return {id:input.id as string,type:input.type as ConversationEvent['type'],...(modelObservation?{modelObservation}:{}),...(input.text!==undefined?{text:input.text as string}:{}),...(input.toolName?{toolName:input.toolName as string}:{}),...(input.toolCallId?{toolCallId:input.toolCallId as string}:{}),...(input.relatedRunId?{relatedRunId:input.relatedRunId as string}:{}),...(input.commandId?{commandId:input.commandId as string}:{}),...(input.nodeIds?{nodeIds:input.nodeIds as string[]}: {}),...(problem?{problem}:{}),...(readAssets?{readAssets}:{}),...(input.resolvesToolCallIds?{resolvesToolCallIds:[...new Set(input.resolvesToolCallIds as string[])],resolutionScope:input.resolutionScope as string}:{})};
+  return {id:input.id as string,type:input.type as ConversationEvent['type'],...(modelObservation?{modelObservation}:{}),...(summaryEvidence?{summaryEvidence}:{}),...(input.text!==undefined?{text:input.text as string}:{}),...(input.toolName?{toolName:input.toolName as string}:{}),...(input.toolCallId?{toolCallId:input.toolCallId as string}:{}),...(input.relatedRunId?{relatedRunId:input.relatedRunId as string}:{}),...(input.commandId?{commandId:input.commandId as string}:{}),...(input.nodeIds?{nodeIds:input.nodeIds as string[]}: {}),...(problem?{problem}:{}),...(readAssets?{readAssets}:{}),...(input.resolvesToolCallIds?{resolvesToolCallIds:[...new Set(input.resolvesToolCallIds as string[])],resolutionScope:input.resolutionScope as string}:{})};
 }

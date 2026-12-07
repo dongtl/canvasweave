@@ -5,7 +5,7 @@ import {readWorkspace} from './workspace.js';
 import {deriveDeliveryReport,goalImageWorkRequired} from './delivery.js';
 import {sessionView} from './delivery-store.js';
 import {activityGroups,projectActivity,redactDiagnostic,type ActivityData} from './activity.js';
-import {loadNodeRecords,loadRunEvidence} from './node-records.js';
+import {loadNodeRecords,loadRunEvidence,markUnconfirmedDispatch} from './node-records.js';
 
 export interface ActivityQuery {status?:string;query?:string;cursor?:string;limit?:number}
 export async function loadActivityData(db:Db,taskId:string):Promise<ActivityData> {
@@ -14,6 +14,7 @@ export async function loadActivityData(db:Db,taskId:string):Promise<ActivityData
   const task:Task=JSON.parse(row.body);const workspace=await readWorkspace(db,taskId);
   const goals=[...new Map([...workspace.goals,...(workspace.goal?[workspace.goal]:[])].map(g=>[g.id,g])).values()];
   const {runs,captured}=await loadRunEvidence(db,taskId);
+  await markUnconfirmedDispatch(db,taskId,runs);
   const assets:Asset[]=(await db.many(`SELECT body FROM ${db.table('media_workflow_assets')} WHERE task_id=?`,[taskId])).map(r=>JSON.parse(r.body));
   const records=await loadNodeRecords(db,task,runs,{captured,workspace});
   const events:ConversationEvent[]=(await db.many(`SELECT body FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=? ORDER BY sequence`,[taskId])).map(r=>JSON.parse(r.body));
@@ -30,14 +31,14 @@ function decodeCursor(cursor?:string):[string,string]|undefined {
   throw new ApiError(400,'INVALID_QUERY','分页位置无效，请刷新列表');
 }
 export function activitySummary(detail:ReturnType<typeof projectActivity>):ActivitySummary {
-  const {requirements,runs,stages,outputs,sources,issues,openQuestions,delivery,historyFrozen,currentInputsChanged,notices,review,blockingActivityId,...summary}=detail;return summary;
+  const {reportSignature,requirements,runs,stages,outputs,sources,issues,openQuestions,delivery,historyFrozen,currentInputsChanged,notices,review,blockingActivityId,...summary}=detail;return summary;
 }
 export async function listActivities(db:Db,taskId:string,query:ActivityQuery={}):Promise<ActivityList> {
   const limit=pageLimit(query);const cursor=decodeCursor(query.cursor);
   if((query.query?.length??0)>200)throw new ApiError(400,'INVALID_QUERY','搜索内容过长');
   const data=await loadActivityData(db,taskId);const text=query.query?.normalize('NFKC').toLocaleLowerCase();
   const all=activityGroups(data).map(g=>activitySummary(projectActivity(data,g.goal,g.legacyRun)))
-    .filter(a=>(!query.status||query.status==='all'||(query.status==='active'?['queued','running','reviewing'].includes(a.status):query.status==='attention'?(a.unresolvedSubmission||a.pendingIssueCount>0||['needs_input','needs_adjustment','needs_verification','not_checked','needs_plan'].includes(a.status)):a.status===query.status))&&(!text||a.requirement.normalize('NFKC').toLocaleLowerCase().includes(text)))
+    .filter(a=>(!query.status||query.status==='all'||(query.status==='active'?['queued','running','reviewing'].includes(a.status):query.status==='attention'?(a.unresolvedSubmission||a.pendingIssueCount>0||['failed','needs_input','needs_adjustment','needs_verification','not_checked','needs_plan'].includes(a.status)):a.status===query.status))&&(!text||a.requirement.normalize('NFKC').toLocaleLowerCase().includes(text)))
     .sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||b.id.localeCompare(a.id));
   const selected=all.filter(a=>!cursor||a.updatedAt<cursor[0]||(a.updatedAt===cursor[0]&&a.id<cursor[1]));
   const activities=selected.slice(0,limit);const last=activities.at(-1);

@@ -17,7 +17,7 @@ from langchain_core.messages import HumanMessage
 from .diagnostics import safe_error, event, redact
 from .extract import extract_document, image_media_type
 from .image_model import ImageRequestRejected, UnknownSubmission, image_uri, validate_size, validate_reference_count
-from .image_ops_v2 import layout_image, grid_images, export_assets
+from .image_ops_v2 import layout_image, grid_images, export_assets, _geometry
 from .node_definitions import HANDLERS, get_definition, list_definitions, register
 from .runtime_control import RunInterrupted
 from .tool_schemas import valid_selector_segment
@@ -310,9 +310,10 @@ def unconditional_nodes(nodes, order, incoming):
     return opened
 
 
-def execution_fingerprint(node, config, inputs, profile_revision=None):
+def execution_fingerprint(node, config, inputs, profile_revision=None, *, locale=None):
     return _digest({'type':node['type'],'version':node.get('definitionVersion',1),'config':config,'inputs':inputs,
-                    **({'modelProfileRevision':profile_revision} if profile_revision else {})})
+                    **({'modelProfileRevision':profile_revision} if profile_revision else {}),
+                    **({'exportLocale':'en' if locale == 'en' else 'zh-CN'} if node['type'] == 'tool.export' else {})})
 
 
 def _operation_text_model(default, inputs):
@@ -333,6 +334,26 @@ def _operation_image_model(model, kind):
     return model
 
 
+def _local_image_geometry(kind, config, image_count=None):
+    """Apply the same local geometry limits before admission and before rendering."""
+    if kind == 'image.layout':
+        width, height = config['width'], config['height']
+        if any(type(value) is not int or not 64 <= value <= 4096 for value in (width, height)):
+            raise ValueError('Invalid layout size')
+        _geometry(width, height)
+    elif kind == 'image.grid':
+        columns, width, height = config['columns'], config['cellWidth'], config['cellHeight']
+        if (type(columns) is not int or not 1 <= columns <= 64 or
+                any(type(value) is not int or not 64 <= value <= 4096 for value in (width, height))):
+            raise ValueError('Invalid grid geometry')
+        _geometry(width, height)
+        if image_count is not None and not 1 <= image_count <= 64:
+            raise ValueError('Grid requires 1..64 images')
+        # Even when upstream image count is unknown, a single row must fit.
+        rows = ((image_count or 1) + columns - 1) // columns
+        _geometry(columns * width, rows * height)
+
+
 def _validate_execution_nodes(nodes, order, image_model_name):
     for selected_id in order:
         selected = nodes[selected_id]
@@ -341,6 +362,19 @@ def _validate_execution_nodes(nodes, order, image_model_name):
         for field in definition['inputSchema'].get('required', []):
             if definition['inputSchema']['properties'][field]['extra']['binding'] == 'inputsValues' and field not in values:
                 raise ValueError(f'Missing required input: {selected_id}.{field}')
+        if selected['type'] in {'image.layout', 'image.grid'}:
+            config = {**definition['defaults']['config'], **((selected.get('data') or {}).get('config') or {})}
+            binding = values.get('images', {})
+            image_count = None
+            if binding.get('type') == 'constant' and isinstance(binding.get('content'), list):
+                image_count = len(binding['content'])
+            elif binding.get('type') == 'collection' and all(item['type'] == 'constant' for item in binding['content']):
+                image_count = len(_flatten_members(item['content'] for item in binding['content']))
+            try:
+                _local_image_geometry(selected['type'], config, image_count)
+            except ValueError as exc:
+                label = redact(str((selected.get('data') or {}).get('label') or selected_id)).replace('\n', ' ')[:80]
+                raise NodePreflightError(selected_id, 'geometry', label, str(exc)) from None
         if selected['type'] in {'image.generate', 'image.edit'}:
             image_model = _operation_image_model(image_model_name, selected['type'])
             actual_name = getattr(image_model, 'model', image_model)
@@ -462,6 +496,8 @@ def resolve_node_inputs(node, outputs, assets, task_id):
         _validate_collection_assets(inputs[key],assets,task_id)
     config={**definition['defaults']['config'],**(data.get('config') or {})}
     config={key:_render_template(value,outputs) if isinstance(value,str) else value for key,value in config.items()}
+    _local_image_geometry(node['type'], config,
+                          len(inputs.get('images') or []) if node['type'] == 'image.grid' else None)
     return config,inputs
 
 
@@ -634,7 +670,8 @@ class V2Executor:
                 purpose = ('vision' if inputs.get('images') else 'main') if node['type'] == 'llm' else (
                     'imageEdit' if node['type'] == 'image.edit' else 'imageGenerate')
                 model_profile = (run.get('modelSnapshot', {}).get('profiles') or {}).get(purpose) if node['type'] in _PAID else None
-                fingerprint = execution_fingerprint(node,config,inputs,model_profile['revision'] if model_profile else None)
+                fingerprint = execution_fingerprint(node,config,inputs,model_profile['revision'] if model_profile else None,
+                                                    locale=run.get('locale'))
                 prior = next((old for old in reversed(history) if old.get('nodeId') == node_id and
                               old.get('status') == 'succeeded' and old.get('inputHash') == fingerprint), None)
                 if node['type'] in _PAID and any(old.get('nodeId') == node_id and
@@ -873,18 +910,15 @@ class V2Executor:
                     raise UnknownSubmission('图片结果保存状态尚不确定，请核对已保存素材及服务商记录，勿自动重发。') from exc
             return {'images': result}
         if kind in {'image.layout', 'image.grid'}:
+            _local_image_geometry(kind, config, len(inputs.get('images') or []) if kind == 'image.grid' else None)
             if kind == 'image.layout':
                 source = self.api.asset(task_id, inputs['image']['assetId'])
                 width, height = config['width'], config['height']
-                if not all(isinstance(x, int) and 64 <= x <= 4096 for x in (width, height)):
-                    raise ValueError('Invalid layout size')
                 raw = layout_image(source, inputs.get('title', ''), inputs.get('caption', ''),
                                    width=width, height=height)
             else:
                 refs = inputs.get('images') or []
                 columns, width, height = config['columns'], config['cellWidth'], config['cellHeight']
-                if not refs or len(refs) > 64 or not all(isinstance(x, int) and 1 <= x <= 4096 for x in (columns, width, height)):
-                    raise ValueError('Invalid grid geometry')
                 raw = grid_images([self.api.asset(task_id, ref['assetId']) for ref in refs],
                                   columns=columns, cell_width=width, cell_height=height)
             saved = self.api.upload(task_id, raw, {'taskId': task_id, 'kind': 'layout',
