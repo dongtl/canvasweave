@@ -2,7 +2,7 @@ import {assetChoiceLabel} from './image-choice-label';
 import { t as tr, getLocale } from './i18n';
 import { useLocale } from './i18n-react';
 import {useEffect, useRef, useState, type ReactNode} from "react";
-import { History, ImagePlus, Images, Layers, Package, RefreshCw, Replace, Sparkles, Type, Undo2, X, GitBranch, Upload, Check } from "lucide-react";
+import { Download, History, ImagePlus, Images, Layers, RefreshCw, Replace, Sparkles, Type, Undo2, X, GitBranch, Upload, Check } from "lucide-react";
 import type {Asset, CanvasImageView, CanvasImageVersion, CanvasUpdatePlan, NodeDefinition, Run} from "./generated/contracts";
 import { api, fileUrl, type CanvasSubmit, type Snapshot } from "./api";
 import { candidatePrompt, changeScope, originLabels, previewVersion, retryableRows, runStateLabels, unresolvedEdit } from "./canvas-actions";
@@ -15,11 +15,14 @@ import { friendlyRunError } from "./run-notice";
 import { ConfigInput } from "./NodeFields";
 import { normalizeSchema } from "./node-model";
 import { imageConstraints, imageSizeError } from "./node-validation";
+import {canvasDownloadItems} from './downloads';
+import type {Downloads} from './useDownloads';
 import "./CanvasActions.css";
 
 type Panel = {kind:"replace"|"history"|"scope";id:string} | {kind:"edit"|"compare"|"sources";id:string;assetId:string} | {kind:"result";id:string;runId:string};
 type Props = {
   controls: ReactNode; nodeCount: number;
+  downloads:Downloads; resultCount:number;
   openResult?:{id:string;runId:string}; snapshot:Snapshot; selected:CanvasImageView[]; clear():void; multiple:boolean; toggleMultiple():void;
   addOpen:boolean; closeAdd():void;
   downstream?:DownstreamSource;
@@ -77,7 +80,9 @@ export function CanvasActions(p:Props) {
         {p.controls}
       </div>
       {!!p.snapshot.canvasRelationships?.some(line=>line.kind==='source')&&<p className="canvas-relationship-legend">{tr('实线表示执行关系；虚线表示素材来源。来源线只读，可在节点设置中修改输入。')}</p>}
+      <div className="action-strip result-download-actions"><button data-download="canvas-all" disabled={p.downloads.busy||!p.resultCount} title={tr('下载当前选用的成果，不含原始素材、旧版本和未选用候选。')} onClick={()=>void p.downloads.zip({scope:'all'})}><Download/>{tr('下载全部成果 ({count})',{count:p.resultCount})}</button><small>{p.downloads.busy?tr('正在准备下载…'):tr('当前选用版本 · 本地打包')}</small></div>
       {single&&<div className="action-strip">
+        <button data-download="canvas-current" disabled={p.downloads.busy||!selectedAsset} onClick={()=>{if(selectedAsset)void p.downloads.single(selectedAsset);}}><Download/>{tr('下载当前图片')}</button>
         <button onClick={()=>open({kind:"replace",id:single.id})}><Replace/>{tr("替换图片")}</button>
         <button onClick={()=>edit(single)}><Sparkles/>{tr("AI 修改")}</button><button onClick={()=>togglePicker("layout")}><Type/>{tr("添加文字")}</button>
         <button onClick={()=>open({kind:"history",id:single.id})}><History/>{tr("查看版本")}{single.candidateCount>0?tr(" · {count} 个候选",{count:single.candidateCount}):""}</button>
@@ -86,7 +91,7 @@ export function CanvasActions(p:Props) {
         {undo?.id===single.id && undo.after===single.current.assetId&&<button disabled={saving} onClick={()=>void use(single,undo.before)}><Undo2/>{tr("撤销上次选用")}</button>}
         {recent&&<button onClick={()=>open({kind:"result",id:single.id,runId:recent.id})}>{recent.canvasAction?.kind==="edit"?tr("查看修改进度"):tr("查看更新进度")}</button>}
       </div>}
-      {p.selected.length>1&&<div className="action-strip"><button onClick={()=>togglePicker("fusion")}><Layers/>{tr("融合生成")}</button><button onClick={()=>togglePicker("grid")}><Images/>{tr("拼成一张")}</button><button onClick={()=>togglePicker("export")}><Package/>{tr("导出所选")}</button></div>}
+      {p.selected.length>1&&<div className="action-strip"><button data-download="canvas-selected" disabled={p.downloads.busy} onClick={()=>void p.downloads.zip({scope:'selected',items:canvasDownloadItems(p.selected)})}><Download/>{tr('下载所选 ({count})',{count:p.selected.length})}</button><button onClick={()=>togglePicker("fusion")}><Layers/>{tr("融合生成")}</button><button onClick={()=>togglePicker("grid")}><Images/>{tr("拼成一张")}</button></div>}
       {!panel&&(notice||error)&&<p role={error?"alert":"status"}>{tr(error||notice)} <button onClick={()=>{setError("");setNotice("");}} aria-label={tr("关闭提示")}><X size={12}/></button></p>}
     </div>
     {single&&<aside className="creative-inspector" aria-label={tr('选中作品信息')}>
@@ -97,7 +102,7 @@ export function CanvasActions(p:Props) {
       <button onClick={()=>open({kind:'history',id:single.id})}>{tr('查看版本')}</button>
       {p.addAfter&&<button onClick={()=>p.addAfter!(single)}><ImagePlus size={14}/>{tr('在作品后添加一步')}</button>}
       {!!single.pendingNodeIds.length&&<><p className="creation-stale">{tr('{count} 项相关结果仍使用旧输入',{count:single.pendingNodeIds.length})}</p><button onClick={()=>open({kind:'scope',id:single.id})}>{tr('选择更新范围')}</button></>}
-      <p>{tr('单击选择图片；放大只查看。多选可组合或导出所选。')}</p>
+      <p>{tr('单击选择图片；放大查看版本。多选可下载或继续创作。')}</p>
     </aside>}
     {general&&<OperationPicker key={recipe??(p.downstream?"after:"+p.downstream.nodeId:"catalog")} {...p} selected={p.addOpen?(p.operationSelected??p.selected):p.selected} initial={recipe} close={()=>{setRecipe(undefined);p.closeAdd();}} edit={edit} onAdded={(id,started)=>{setRecipe(undefined);p.closeAdd();p.onAdded(id,started);}}/>}
     {panel&&image&&<Modal title={panel.kind==="sources"?tr("图片来源"):panel.kind==="replace"?tr("替换图片"):panel.kind==="edit"?tr("AI 修改"):panel.kind==="compare"?tr("选择要使用的图片"):panel.kind==="scope"?tr("更新后续结果"):panel.kind==="result"?tr("处理结果"):tr("{name} · 图片版本",{name:image.label})} close={close} wide className="canvas-action-modal">

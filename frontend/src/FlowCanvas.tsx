@@ -43,6 +43,7 @@ import {
   Play,
   Trash2,
   Maximize2,
+  Download,
 } from "lucide-react";
 import "@flowgram.ai/free-layout-editor/index.css";
 import { toFlow, fromFlow, isSourceLine, type CanvasRelationship } from "./graph";
@@ -92,6 +93,8 @@ interface Props {
   onEdit(node: WorkflowNode): void;
   onCite(node: WorkflowNode, target?:{assetId:string;contentId?:string}): void;
   onView(asset: Asset, contentId?:string): void;
+  onDownload(asset:Asset):void;
+  downloading:boolean;
   onBrowseImages?(node:WorkflowNode, initialAssetId?:string):void;
   images: CanvasImageView[];
   imageIds: string[];
@@ -303,7 +306,7 @@ function NodeCard({ node }: { node: WorkflowNodeEntity }) {
                 <ImageThumbnail key={slot.current.id} asset={current??gallery.find(i=>i.view?.id===slot.id)!.asset} alt={current?.filename??slot.label} unavailable={!current}/>
                 <span><strong>V{slot.current.version}</strong>  {tr("当前使用 ·")} {tr(originLabels[slot.current.origin])}{slot.candidateCount>0?tr(" · {count} 个候选",{count:slot.candidateCount}):""}</span>
               </button>{current&&<button className="enlarge-slot" aria-label={tr("放大查看{name}",{name:current.filename})} title={tr("放大查看当前文件")}
-                onMouseDown={e=>e.stopPropagation()} onClick={stop(()=>business.onView(current,slot.id))}><Maximize2 size={13}/></button>}</div>;
+                onMouseDown={e=>e.stopPropagation()} onClick={stop(()=>business.onView(current,slot.id))}><Maximize2 size={13}/></button>}{current&&<button className="download-slot" data-download="canvas-image" disabled={business.downloading} aria-label={tr('下载图片：{name}',{name:current.filename})} title={tr('下载当前图片')} onMouseDown={e=>e.stopPropagation()} onClick={stop(()=>business.onDownload(current))}><Download size={13}/></button>}</div>;
             })}
           </div>
         ) : outputImages.length && !focusedAsset ? (

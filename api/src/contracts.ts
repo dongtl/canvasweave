@@ -5,6 +5,9 @@ export type RefValue = { type: 'ref'; content: string[] };
 export type CollectionValue = { type: 'collection'; content: Array<ConstantValue | RefValue> };
 export type InputValue = ConstantValue | RefValue | CollectionValue | { type: 'template'; content: string };
 export interface AssetRef { assetId: string; version?: number; mimeType?: string }
+/** An immutable file, optionally pinned to its currently selected canvas position. */
+export interface DownloadItem {assetId:string;version?:number;contentId?:string}
+export type DownloadRequest = {scope:'all'} | {scope:'selected';items:DownloadItem[]};
 /** Resolve array selectors using the executor's Unicode decimal-index semantics. */
 export function workflowArrayIndex(part:string):number|undefined {
   if(/^\d+$/.test(part))return Number(part);

@@ -34,7 +34,7 @@ function newRequestId(): string {
     }
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function requestResponse(path: string, init: RequestInit = {}): Promise<Response> {
     const method = init.method ?? "GET";
     const started = performance.now();
     const headers = new Headers(init.headers);
@@ -95,7 +95,23 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
             : undefined;
         throw new ApiError(response.status, code, message, requestId, details);
     }
-    return response.json() as Promise<T>;
+    return response;
+}
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return (await requestResponse(path, init)).json() as Promise<T>;
+}
+export interface BinaryDownload { blob: Blob; filename: string }
+function downloadFilename(disposition: string | null, fallback: string): string {
+    const encoded = disposition?.match(/filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i)?.[1]?.trim();
+    const plain = disposition?.match(/filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]+))/i);
+    let filename = plain?.[1]?.replace(/\\(.)/g, '$1') ?? plain?.[2]?.trim() ?? fallback;
+    if (encoded) try { filename = decodeURIComponent(encoded); } catch { /* Fall back to the plain filename. */ }
+    const safe = filename.replace(/^[.\s/\\]+|[.\s]+$/g, '').replace(/[/\\<>:"|?*\u0000-\u001f\u007f]/g, '_').slice(0, 220);
+    return safe || 'download';
+}
+export async function requestBinary(path: string, init: RequestInit = {}, fallbackFilename = 'download'): Promise<BinaryDownload> {
+    const response = await requestResponse(path, init);
+    return { blob: await response.blob(), filename: downloadFilename(response.headers.get('Content-Disposition'), fallbackFilename) };
 }
 export type CanvasIntent = {
     kind: "select";
@@ -128,6 +144,8 @@ export type CanvasReceipt = {
 };
 export type CanvasSubmit = (intent: CanvasIntent, revision: number, validate?: (snapshot: Snapshot) => void) => Promise<CanvasReceipt>;
 export const api = {
+    downloadResults: (id: string, input: import('./generated/contracts').DownloadRequest, signal?: AbortSignal) => requestBinary(`/api/tasks/${encodeURIComponent(id)}/downloads`, { method: 'POST', body: JSON.stringify(input), signal }, 'results.zip'),
+    downloadAsset: (asset: Pick<Asset, 'id' | 'filename'>, signal?: AbortSignal) => requestBinary(fileUrl(asset), { signal }, downloadFilename(null, asset.filename)),
     modelSettings: () => request<import('./generated/contracts').ModelSettings>('/api/model-settings'),
     createModelConnection: (input:import('./model-connection').ModelConnectionInput) => request<import('./model-connection').ModelConnectionResult>('/api/model-connections',{method:'POST',body:JSON.stringify(input)}),
     modelConnectionGuidance: (input:Pick<import('./model-connection').ModelConnectionInput,'provider'|'mode'|'imageApiFlavor'>&{imageModel:string}) => request<{maxReferenceImages:number|null}>('/api/model-connections/guidance',{method:'POST',body:JSON.stringify(input)}),

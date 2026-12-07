@@ -8,6 +8,7 @@ CanvasWeave 原创部分按根目录的[非商业源码许可](LICENSE)提供。
 - FlowGram 及复用 effects 的来源和修改说明见 [frontend/THIRD_PARTY.md](frontend/THIRD_PARTY.md)。其 MIT 许可原文保存在 [frontend/docs/licenses/flowgram-MIT.txt](frontend/docs/licenses/flowgram-MIT.txt)。
 - 随静态应用分发的第三方声明见 [frontend/public/third-party-notices.txt](frontend/public/third-party-notices.txt)。
 - React、Vite、Fastify、图标及其他 npm 包应按各自随包许可证使用和再分发；安装和构建不替代许可义务。
+- API 的直接本地 ZIP 下载使用 [fflate](https://github.com/101arrowz/fflate)（MIT）；精确版本以 API 锁文件为准，随分发保留该依赖的 LICENSE。
 
 ## Agent 与文档处理
 

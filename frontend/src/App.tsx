@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Plus, Upload, Library, Download, Workflow as WorkflowIcon, PanelLeftClose, PanelLeftOpen, LoaderCircle, X, Save, AlertCircle, RefreshCw, ArrowLeft, PanelsTopLeft, Settings2, HardDrive, Play, Sparkles, Check, Paperclip, Image as ImageIcon, MoreHorizontal, Images, ListChecks, FolderOpen, ChevronRight, Network, Undo2, } from "lucide-react";
 import type { Task, Asset, Workflow, WorkflowNode, ResultRef, GraphOperation, NodeDefinition, ConversationEvent, CanvasChatRef, CanvasImageView, AssetRef, } from "./generated/contracts";
 import { api, ApiError, fileUrl, type Snapshot } from "./api";
+import {useDownloads} from './useDownloads';
+import {downloadResults} from './generated/download-selection';
 import { CanvasActions } from "./CanvasActions";
 import { captureDownstream, sourceContextError, type DownstreamSource } from "./downstream-binding";
 import { contentGraph, restoreContentGraph, selectedImages, chatImageRefs, knownReceipt, unresolvedEdit } from "./canvas-actions";
@@ -174,6 +176,7 @@ export function App() {
         void loadDefinitions();
     }, [loadDefinitions]);
     const [tasks, setTasks] = useState<Task[]>([]), [tasksLoading, setTasksLoading] = useState(true), [switching, setSwitching] = useState(false), [taskId, setTaskId] = useState<string | null>(() => taskFromUrl(window.location.href)), [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+    const downloads=useDownloads(switching?undefined:taskId??undefined);
     const [layout, setLayout] = useState<"chat" | "both" | "canvas">(() => window.innerWidth < 780 ? "chat" : "both"), [createOpen, setCreateOpen] = useState(false), [resourceOpen, setResourceOpen] = useState(false), [agentSettingsOpen, setAgentSettingsOpen] = useState(false), [addOpen, setAddOpen] = useState(false);
     const [guideOpen, setGuideOpen] = useState(false);
     const [multiImage, setMultiImage] = useState(false);
@@ -1301,6 +1304,7 @@ export function App() {
     useEffect(()=>{if(gallery&&!galleryNode)setGallery(null);},[gallery,galleryNode]);
     const activeRuns = snapshot?.runs.filter((r) => r.operation !== "delegate" && (r.status === "queued" || r.status === "running")) ?? [];
     const exports = snapshot?.assets.filter((a) => a.kind === "export" && a.mimeType.includes("zip")) ?? [];
+    const resultCount=useMemo(()=>snapshot&&snapshot.task.id===taskId?downloadResults(snapshot).length:0,[snapshot,taskId]);
     const failed = runNotice(snapshot?.runs ?? [], snapshot?.nodeRuns ?? [], graph);
     const progress = snapshot ? conversationProgress(conversationEvents.filter(event => event.taskId === snapshot.task.id), snapshot.task.messages, snapshot.runs) : [];
     const coordinator = snapshot ? coordinatorConversation(snapshot.task.messages, progress, snapshot.runs) : { messages: [], progress: [] };
@@ -1384,7 +1388,8 @@ export function App() {
           </button>
           {snapshot?.task.graph.schemaVersion !== 2 && (<button disabled={!taskId || busy || Boolean(draft)} onClick={() => void perform(() => api.run(taskId!, "export"))}>
               <Download size={15}/>{tr("\u6253\u5305\u5BFC\u51FA")}</button>)}
-          {exports.at(-1) && (<a className="button primary" href={fileUrl(exports.at(-1)!)} download aria-label={tr("下载 ZIP")} title={tr("下载 ZIP")}><Download size={15}/><span className="action-label">{tr("下载 ZIP")}</span></a>)}
+          <button data-download="all" disabled={!snapshot||switching||downloads.busy||!resultCount} aria-label={tr('下载全部成果')} title={resultCount?tr('下载当前选用的成果，不含原始素材、旧版本和未选用候选。'):tr('还没有可下载的成果')} onClick={()=>void downloads.zip({scope:'all'})}><Download size={15}/><span className="action-label">{downloads.busy?tr('正在准备下载…'):tr('下载全部成果 ({count})',{count:resultCount})}</span></button>
+          {exports.at(-1) && (<a className="button" href={fileUrl(exports.at(-1)!)} download aria-label={tr('下载已保存的 ZIP')} title={tr('下载已保存的 ZIP')}><Download size={15}/><span className="action-label">{tr('下载已保存的 ZIP')}</span></a>)}
           <details className="project-menu">
             <summary aria-label={tr("\u66F4\u591A\u9879\u76EE\u64CD\u4F5C")}><MoreHorizontal size={18}/></summary>
             <div>
@@ -1416,6 +1421,8 @@ export function App() {
         </div>
       </nav>
       <div className="work-area">
+      {downloads.error&&<div className="notice error" role="alert"><AlertCircle size={17}/><span>{translateSystemText(downloads.error)}</span></div>}
+      {downloads.busy&&<div className="notice" role="status"><Download size={17}/><span>{tr('正在准备下载…')}</span></div>}
         <input ref={fileInput} hidden type="file" accept=".pptx,.docx,.pdf,.jpg,.jpeg,.png,.webp" multiple onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
             if (taskId && files.length)
@@ -1598,9 +1605,9 @@ export function App() {
             </form>
           </section>
           <section className="canvas-panel">
-            {graph?.schemaVersion === 2 ? <CanvasActions key={"actions:" + taskId} openResult={canvasResult} snapshot={snapshot} selected={selectedPictures} clear={clearImageSelection} nodeCount={displayGraph?.nodes.length ?? 0} controls={canvasControls} multiple={multiImage} toggleMultiple={() => setMultiImage(v => !v)} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} addAfter={image=>{const node=graph.nodes.find(n=>n.id===image.nodeId);if(node)addAfter(node);}} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
+            {graph?.schemaVersion === 2 ? <CanvasActions key={"actions:" + taskId} openResult={canvasResult} snapshot={snapshot} downloads={downloads} resultCount={resultCount} selected={selectedPictures} clear={clearImageSelection} nodeCount={displayGraph?.nodes.length ?? 0} controls={canvasControls} multiple={multiImage} toggleMultiple={() => setMultiImage(v => !v)} definitions={definitions} loading={catalogLoading} catalogError={catalogError} reload={() => void loadDefinitions()} submit={submitCanvas} addOpen={addOpen} operationSelected={operationImages?.taskId===taskId?operationImages.images:undefined} downstream={downstream} addAfter={image=>{const node=graph.nodes.find(n=>n.id===image.nodeId);if(node)addAfter(node);}} closeAdd={() => { setAddOpen(false); setDownstream(undefined); setOperationImages(undefined); }} showRun={showRun} upload={async (file) => { const assets = await uploadFiles(taskId, [file]); await refresh(taskId); return assets?.[0]; }} onAdded={(id, started) => { setProjectView("canvas"); setLayout(old => window.innerWidth < 780 ? "canvas" : old === "chat" ? "both" : old); focusOnCanvas({ nodeId: id, serial: ++serial.current }); setNotice(started ? tr("\u64CD\u4F5C\u5DF2\u63D0\u4EA4\uFF0C\u53EF\u5728\u753B\u5E03\u67E5\u770B\u8FDB\u5EA6\u3002") : tr("\u5DF2\u6DFB\u52A0\u64CD\u4F5C\uFF0C\u5C1A\u672A\u5F00\u59CB\u8FD0\u884C\u3002")); }}/>
                 : <div className="canvas-heading"><strong>{tr("\u521B\u4F5C\u753B\u5E03")}</strong>{canvasControls}</div>}
-            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} relationships={snapshot.canvasRelationships} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
+            {graph && displayGraph && (<FlowCanvas key={taskId} taskId={taskId} downloading={downloads.busy||switching} onDownload={asset=>{if(snapshot.task.id===taskId&&!switching)void downloads.single(asset);}} relationships={snapshot.canvasRelationships} onShowRun={showRun} visible={projectView === "canvas" && layout !== "chat"} graph={displayGraph} geometryRef={readCanvasGeometry} fitRevision={fitRevision} arranging={layoutSaving} images={snapshot.canvasImages ?? []} imageIds={imageIds} pickImage={(id, extend) => {
                     const image = snapshot.canvasImages?.find(item => item.id === id);
                     if (!image)
                         return;
@@ -1622,7 +1629,7 @@ export function App() {
         </main>
       </>)}
       </div>
-      {gallery&&galleryNode&&<ImageGallery key={JSON.stringify([gallery.taskId,gallery.nodeId])} title={galleryNode.data.label} items={galleryItems} initial={gallery.initial} initialAssetId={gallery.initialAssetId} busy={busy||switching} remember={state=>gallerySessions.current.set(JSON.stringify([gallery.taskId,gallery.nodeId]),state)} close={()=>setGallery(null)} use={useGalleryImages}/>}
+      {gallery&&galleryNode&&<ImageGallery key={JSON.stringify([gallery.taskId,gallery.nodeId])} taskId={gallery.taskId} active={!switching&&gallery.taskId===taskId} title={galleryNode.data.label} items={galleryItems} initial={gallery.initial} initialAssetId={gallery.initialAssetId} busy={busy||switching} remember={state=>gallerySessions.current.set(JSON.stringify([gallery.taskId,gallery.nodeId]),state)} close={()=>setGallery(null)} use={useGalleryImages}/>}
       {createOpen && (<CreateTask close={() => setCreateOpen(false)} created={(id) => {
                 setCreateOpen(false);
                 void changeTask(id);

@@ -101,6 +101,18 @@ Use **Select multiple**, then click images in the order you want, or hold Shift 
 
 The operation picker explains inputs, results, and whether a model is called. **Add operation only** saves settings; **Add and run** begins processing. The complete node catalogue remains available in the same workflow.
 
+## Download results
+
+- **One image:** select a canvas image and choose **Download current image**, or download the file displayed in its large preview. A historical preview downloads that exact historical file.
+- **All results:** choose **Download all results** to package the currently adopted outputs. Uploaded sources, extracted images, old versions and unadopted candidates are excluded by default. An uploaded image explicitly adopted at a result position is included. Duplicate references to the same result file are packaged once.
+- **Selected images:** select images in the desired order and choose **Download selected**. Distinct positions using the same file remain separate selected entries. The image gallery also offers single and selected downloads, including explicitly selected source images.
+
+Batch downloads create a local ZIP without model calls, Agent availability, export-node setup or workflow changes. The existing **Export selected** operation remains available when packaging should be a workflow step.
+
+Packaging shows **Preparing download…**. Missing files, changed versions and packaging failures retain the selection and explain the issue instead of substituting another version or silently omitting files.
+
+Each batch supports up to 5000 files, 256 MiB per file and 1 GiB in total. Larger requests receive guidance to download smaller batches.
+
 ## Update results after changing a source
 
 Existing blends, compositions, and export packages remain after a source image is replaced. Select that source and choose **Update downstream results**. Review dependencies, select the scope, and check the expected processing count before confirming.

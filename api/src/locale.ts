@@ -35,6 +35,14 @@ export function englishErrors(header:string|string[]|undefined):boolean {
 }
 
 const messages:Record<string,string>={
+  INVALID_DOWNLOAD_REQUEST:'Check the download request and select the files again.',
+  INVALID_DOWNLOAD_SELECTION:'A selected file does not belong to this project. Select the intended files again.',
+  DOWNLOAD_SELECTION_CHANGED:'The selected image position or file version changed. Confirm the current selection before downloading.',
+  DOWNLOAD_EMPTY:'There are no files to download. Select saved files or produce a result first.',
+  DOWNLOAD_FILE_UNAVAILABLE:'A selected file is unavailable or differs from its saved contents. No archive was created. Check the files and retry.',
+  DOWNLOAD_TOO_LARGE:'This download exceeds the limit of 5000 files, 256 MiB per file or 1 GiB total. Download smaller batches.',
+  DOWNLOAD_FAILED:'The files could not be packaged. No archive was created. Retry the download.',
+  DOWNLOAD_CANCELLED:'The download was cancelled.',
   DELIVERY_REVIEW_ONLY:'This turn reviews existing results only. It cannot change the goal, plan, constraints or acceptance criteria.',
   MODEL_SETTINGS_CONFLICT:'Model choices changed elsewhere. Your draft is preserved. Reload, compare the latest choices and confirm before saving.',
   MODEL_CATALOG_CHANGED:'The model catalog changed. Reload and confirm the selection again.',

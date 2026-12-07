@@ -20,6 +20,7 @@ import {canvasNodeSize, findNodePosition, layoutSources} from './canvas-layout.j
 import {ModelService} from './models.js';
 import {registerModelRoutes} from './model-routes.js';
 import {isExecutionFailure} from './execution-failure.js';
+import {attachmentDisposition,registerDownloadRoutes} from './downloads.js';
 
 export interface AppConfig {
   models?:ModelService;
@@ -150,6 +151,7 @@ export async function createApp(config: AppConfig = {}) {
   registerCanvasRoutes(app,store,internal,emit);
   registerModelRoutes(app,store);
   registerPromptRoutes(app,store);
+  registerDownloadRoutes(app,store,fileStore);
   const emitStaleness=async(taskId:string)=>{for(const record of await store.listNodeRuns(taskId))emit(taskId,'node-run.updated',record);};
   const eventQuery=(query:Record<string,unknown>)=>{
     const integer=(value:unknown,key:string,max:number)=>{
@@ -384,7 +386,7 @@ export async function createApp(config: AppConfig = {}) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return fail('ASSET_NOT_FOUND', 'Asset file does not exist', 404);
       throw error;
     });
-    reply.type(existing.mimeType).header('Content-Disposition', `attachment; filename="${encodeURIComponent(existing.filename)}"`);
+    reply.type(existing.mimeType).header('Content-Disposition',attachmentDisposition(existing.filename));
     return reply.send(content);
   });
   app.get('/api/resources/workflows', async () => ({ workflows: await store.listResources() }));

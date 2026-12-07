@@ -6,5 +6,7 @@ await mkdir(directory,{recursive:true});
 await writeFile(new URL('contracts.ts',directory),`// API contract v${version}; update from the API release artifact.\n${types}`);
 const geometry=await readFile(new URL('../src/canvas-layout.ts',import.meta.url),'utf8');
 await writeFile(new URL('canvas-layout.ts',directory),`// Shared canvas geometry v${version}; update from the API release artifact.\n${geometry}`);
+const downloads=await readFile(new URL('../src/download-selection.ts',import.meta.url),'utf8');
+await writeFile(new URL('download-selection.ts',directory),`// Shared result selection v${version}; update from the API release artifact.\n${downloads}`);
 await writeFile(new URL('version.json',directory),JSON.stringify({version},null,2)+'\n');
 console.log(`Exported API contract ${version} to dist/contracts`);

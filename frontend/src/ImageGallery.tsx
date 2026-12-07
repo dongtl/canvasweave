@@ -1,13 +1,17 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState,type KeyboardEvent} from 'react';
-import {ArrowLeft,Check,ChevronLeft,ChevronRight,Images,Search} from 'lucide-react';
+import {ArrowLeft,Check,ChevronLeft,ChevronRight,Download,Images,Search} from 'lucide-react';
 import {Modal} from './dialogs';
 import {ImageThumbnail} from './ImageThumbnail';
 import {useLocale} from './i18n-react';
 import {t as tr} from './i18n';
+import {useDownloads} from './useDownloads';
+import {galleryDownloadItems} from './downloads';
 import {GALLERY_BATCH_SIZE,GALLERY_CHAT_LIMIT,filterGalleryImages,galleryImageKey,gallerySelection,type GalleryImage,type GalleryState} from './image-gallery';
 import './ImageGallery.css';
 
 interface Props {
+  taskId:string;
+  active?:boolean;
   title:string;items:GalleryImage[];initial:GalleryState;initialAssetId?:string;busy:boolean;
   remember(state:GalleryState):void;close():void;use(items:GalleryImage[],mode:'chat'|'operation'):void;
 }
@@ -17,6 +21,7 @@ const sourceLabel=(item:GalleryImage)=>item.source?.filename??tr(item.asset.kind
 
 export function ImageGallery(p:Props) {
   useLocale();
+  const downloads=useDownloads(p.active===false?undefined:p.taskId);
   const [state,setState]=useState(p.initial),[activeKey,setActiveKey]=useState(()=>{const item=p.initialAssetId&&p.items.find(i=>i.asset.id===p.initialAssetId);return item?galleryImageKey(item):undefined;});
   const [broken,setBroken]=useState<Set<string>>(()=>new Set()),[error,setError]=useState('');
   const scroll=useRef(p.initial.scrollTop),body=useRef<HTMLDivElement>(null),stateRef=useRef(state),rememberRef=useRef(p.remember);
@@ -74,6 +79,7 @@ export function ImageGallery(p:Props) {
           <div className="gallery-preview-image"><ImageThumbnail key={galleryImageKey(active)} asset={active.asset} unavailable={!active.available} onError={()=>setBroken(old=>new Set(old).add(galleryImageKey(active)))}/></div>
           <aside><strong>{active.asset.filename}</strong><dl><dt>{tr('来源文件')}</dt><dd>{sourceLabel(active)}</dd><dt>{tr('页码')}</dt><dd>{pageLabel(active)}</dd><dt>{tr('素材顺序')}</dt><dd>{tr('第 {index} 张图片',{index:items.indexOf(active)+1})}</dd>{active.view&&<><dt>{tr('画布版本')}</dt><dd>V{active.view.current.version}</dd></>}</dl>
             <label className="gallery-preview-select"><input type="checkbox" checked={state.selected.includes(galleryImageKey(active))} disabled={!active.available} onChange={()=>toggle(active)}/>{tr('选择这张图片')}</label>
+            <button data-download="gallery-current" disabled={downloads.busy||!active.available} onClick={()=>void downloads.single(active.asset)}><Download size={15}/>{tr('下载当前图片')}</button>
             <p>{tr('左右方向键切换，Esc 返回图片列表。')}</p></aside>
         </div>
       </>:<>
@@ -92,6 +98,7 @@ export function ImageGallery(p:Props) {
               {filtered.slice(0,state.loaded).map(item=>{const key=galleryImageKey(item),index=items.indexOf(item)+1,chosen=state.selected.includes(key);return <article role="listitem" className={chosen?'selected':''} key={key} data-gallery-index={index}>
                 <button className="gallery-thumbnail" aria-label={tr('预览第 {index} 张图片',{index})} onClick={()=>preview(item)}><ImageThumbnail asset={item.asset} unavailable={!item.available} onError={()=>setBroken(old=>new Set(old).add(key))}/></button>
                 <label className="gallery-check"><input type="checkbox" aria-label={tr('选择第 {index} 张图片：{name}',{index,name:item.asset.filename})} checked={chosen} disabled={!item.available} onChange={()=>toggle(item)}/><span className="sr-only">{tr('选择图片')}</span></label>
+                <button className="gallery-download" data-download="gallery-image" disabled={downloads.busy||!item.available} aria-label={tr('下载图片：{name}',{name:item.asset.filename})} title={tr('下载当前图片')} onClick={()=>void downloads.single(item.asset)}><Download size={16}/></button>
                 <div className="gallery-caption"><strong title={item.asset.filename}>{index}. {item.asset.filename}</strong><span title={sourceLabel(item)}>{sourceLabel(item)}</span><small>{pageLabel(item)}{item.view?` · V${item.view.current.version}`:''}</small></div>
               </article>;})}
             </div>}
@@ -100,9 +107,11 @@ export function ImageGallery(p:Props) {
       </>}
       {selection.staleCount>0&&<div className="gallery-warning" role="alert">{tr('{count} 项选择已失效或图片不可用，请确认后继续。',{count:selection.staleCount})}<button onClick={()=>setState(old=>({...old,selected:selection.items.map(galleryImageKey)}))}>{tr('移除失效选择')}</button></div>}
       {error&&<p className="gallery-error" role="alert">{error}</p>}
+      {downloads.error&&<p className="gallery-error" role="alert">{tr(downloads.error)}</p>}
+      {downloads.busy&&<p className="gallery-download-status" role="status">{tr('正在准备下载…')}</p>}
       {chatLimit&&<p className="gallery-warning" role="status">{tr('对话最多引用 {limit} 张图片，请减少选择后再引用。',{limit:GALLERY_CHAT_LIMIT})}</p>}
       {!canOperate&&selection.items.length>0&&<p className="gallery-error">{tr('这些旧版结果尚未关联画布位置，可逐张引用到对话。')}</p>}
-      <footer className="gallery-footer"><div><strong>{tr('已选择 {count} 张图片',{count:state.selected.length})}</strong>{state.selected.length>0&&<button onClick={()=>setState(old=>({...old,selected:[]}))}>{tr('清空选择')}</button>}</div><div><button disabled={p.busy||!selection.items.length||!!selection.staleCount||!canQuote||chatLimit} onClick={()=>use('chat')}>{tr('引用到对话')}</button><button className="primary" disabled={p.busy||!selection.items.length||!!selection.staleCount||!canOperate} onClick={()=>use('operation')}>{tr('用于下一步')}<ChevronRight size={15}/></button></div></footer>
+      <footer className="gallery-footer"><div><strong>{tr('已选择 {count} 张图片',{count:state.selected.length})}</strong>{state.selected.length>0&&<button onClick={()=>setState(old=>({...old,selected:[]}))}>{tr('清空选择')}</button>}</div><div><button data-download="gallery-selected" disabled={downloads.busy||!selection.items.length||!!selection.staleCount} onClick={()=>void downloads.zip({scope:'selected',items:galleryDownloadItems(selection.items)})}><Download size={15}/>{tr('下载所选 ({count})',{count:state.selected.length})}</button><button disabled={p.busy||!selection.items.length||!!selection.staleCount||!canQuote||chatLimit} onClick={()=>use('chat')}>{tr('引用到对话')}</button><button className="primary" disabled={p.busy||!selection.items.length||!!selection.staleCount||!canOperate} onClick={()=>use('operation')}>{tr('用于下一步')}<ChevronRight size={15}/></button></div></footer>
     </div>
   </Modal>;
 }
