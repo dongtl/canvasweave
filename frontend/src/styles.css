@@ -299,14 +299,47 @@ p { margin: 0 0 12px; }
 }
 .conversation > header strong { display: inline-flex; align-items: center; gap: 10px; }
 .conversation > header svg { color: var(--accent); }
+.messages-region {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
 .messages {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 10px 24px 24px;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+  scroll-behavior: auto;
+}
+.messages-content {
   display: flex;
   flex-direction: column;
   gap: 20px;
-  scrollbar-width: thin;
+  min-width: 0;
+}
+.chat-back-to-latest {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: #fff;
+  color: var(--accent);
+  box-shadow: 0 3px 12px #17233b18;
+  white-space: nowrap;
+  z-index: 2;
+}
+.messages:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .byline {
   font-size: 11px;

@@ -23,9 +23,9 @@ def _sources(value):
     return set()
 
 
-def inspect_execution_inputs(snapshot, scope='all', node_id=None, image_model_name=None):
+def inspect_execution_inputs(snapshot, scope='all', node_id=None, image_model_name=None, *, asset_reader=None):
     task=snapshot['task'];graph=task['graph'];result={'failures':[],'deferredNodeIds':[],'checkedNodeIds':[],'selectedNodeIds':[],
-        'deferredActivationNodeIds':[],'inactiveNodeIds':[]}
+        'deferredActivationNodeIds':[],'inactiveNodeIds':[], 'deferredReferenceNodeIds':[]}
     try:
         nodes,order,incoming=selected_order(graph,scope,node_id)
         result['selectedNodeIds']=order
@@ -77,7 +77,15 @@ def inspect_execution_inputs(snapshot, scope='all', node_id=None, image_model_na
             affected=expanded
         cached={key:value for key,value in cached.items() if key not in affected}
     outputs,ports={},{}
-    validator=V2Executor(None,model=object(),image_model=image_model_name or object())
+    byte_cache = {}
+    def read_asset(owner, ident):
+        if owner != task['id']:
+            raise ValueError('Reference image belongs to another task')
+        if ident not in byte_cache:
+            byte_cache[ident] = asset_reader(ident)
+        return byte_cache[ident]
+    validator=V2Executor(SimpleNamespace(asset=read_asset) if asset_reader is not None else None,
+                         model=object(),image_model=image_model_name or object())
     for ident in order:
         node=nodes[ident];edges=incoming[ident]
         opened=not edges or any(edge['sourceNodeID'] in ports and (ports[edge['sourceNodeID']] is None or ports[edge['sourceNodeID']]==edge.get('sourcePortID')) for edge in edges)
@@ -105,7 +113,13 @@ def inspect_execution_inputs(snapshot, scope='all', node_id=None, image_model_na
                 else:
                     selected=_operation_image_model(image_model_name,node['type'])
                     validator.image_model=SimpleNamespace(model=selected) if isinstance(selected,str) else selected or object()
-                validator._preflight_paid(node,config,inputs,assets)
+                validator._preflight_paid(node,config,inputs,assets,
+                    task_id=task['id'] if node['type']!='llm' and asset_reader is not None else None)
+                if node['type']!='llm' and asset_reader is None and (inputs.get('image') or inputs.get('references')):
+                    result['deferredNodeIds'].append(ident)
+                    result['deferredReferenceNodeIds'].append(ident)
+                    ports[ident]=None
+                    continue
             result['checkedNodeIds'].append(ident)
             if node['type'] in {'input','text.template'} and node.get('definitionVersion',1)==1:
                 outputs[ident]=validator._execute_builtin(node,config,inputs,task['id'],assets,{}, {})

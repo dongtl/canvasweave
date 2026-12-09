@@ -318,8 +318,11 @@ class DeepConversation:
                         elif node in {'ImageDeliveryReviewMiddleware.after_model', 'AuthoritativeDeliveryMiddleware.after_model'} and isinstance(item, AIMessage):
                             response = _text(item.content)
                         elif isinstance(item, ToolMessage):
-                            progress = tool_evidence.finish(item.tool_call_id, item.name, _text(item.content),
-                                                            item.artifact, item.status == 'error')
+                            progress = (delivery_middleware[0].tool_progress.pop(item.tool_call_id, None)
+                                        if delivery_middleware and isinstance(delivery_middleware[0], AuthoritativeDeliveryMiddleware) else None)
+                            if progress is None:
+                                progress = tool_evidence.finish(item.tool_call_id, item.name, _text(item.content),
+                                                                item.artifact, item.status == 'error')
                             emit(progress)
         flush()
         ensure_running()

@@ -17,6 +17,7 @@ import { Modal, CreateTask, NodeSettings, ImageViewer, } from "./dialogs";
 import { diffGraph, mergeGraph, resolveResult, continueDraft, instantiateWorkflow, mergeNodeEdit, } from "./graph";
 import { createCatalogNode, fieldLabels, outputAssetIds } from "./node-model";
 import { prepareChatAttempt, type ChatAttempt } from "./chat-request";
+import {ChatMessages,type ChatMessagesHandle} from './ChatMessages';
 import { TaskList } from "./TaskList";
 import { ProjectAssets } from "./ProjectAssets";
 import { ProjectRuns } from "./ProjectRuns";
@@ -218,6 +219,7 @@ export function App() {
     const [activityEntry, setActivityEntry] = useState(0);
     const [summaryRequest, setSummaryRequest] = useState<TaskSummaryRequest>();
     const focusedSummary = useRef<TaskSummaryRequest>();
+    const messagesScroll = useRef<ChatMessagesHandle>(null);
     useEffect(() => {
         const url = new URL(window.location.href);
         if (taskFromUrl(url.href) !== taskId)
@@ -1364,6 +1366,7 @@ export function App() {
         const target = document.getElementById(activeSummary.targetId);
         if (target) {
             focusedSummary.current = activeSummary;
+            messagesScroll.current?.pauseFollowing();
             target.focus({ preventScroll: true });
             target.scrollIntoView({ block: 'start' });
         }
@@ -1527,7 +1530,7 @@ export function App() {
               <strong><Sparkles size={16}/>{tr("\u9879\u76EE\u5BF9\u8BDD")}</strong>
               <button className="icon-button" title={tr("\u6536\u8D77\u5BF9\u8BDD")} aria-label={tr("\u6536\u8D77\u5BF9\u8BDD")} onClick={() => setLayout("canvas")}><PanelLeftClose size={15}/></button>
             </header>
-            <div className="messages">
+            <ChatMessages key={snapshot.task.id} ref={messagesScroll} visible={projectView==='canvas'&&layout!=='canvas'}>
               {agentWorkspace && <details className="collaboration-details"><summary>{tr("\u534F\u4F5C\u4E0E\u4EFB\u52A1\u63A7\u5236")}</summary><AgentTeam workspace={agentWorkspace} statusLabel={currentActivity ? activityStatusLabels[currentActivity.status] : undefined} progress={progress} onLocate={focusNodes} onShowRun={showRun} onStopGoal={() => stopActivityGoal(agentWorkspace.goal?.id)} onControl={async (id, action, message) => { await api.controlAgentTask(taskId, id, action, message); await refreshWorkspace(taskId); }}/></details>}
               {!snapshot.task.messages.length && (<div className="assistant-message">
                   <span className="byline">{tr("\u521B\u4F5C\u52A9\u624B")}</span>
@@ -1639,7 +1642,7 @@ export function App() {
                 {taskRecordFacts(taskRecord).map(fact => <p key={fact}>{fact}</p>)}
                 <button type="button" onClick={() => void openActivities(taskRecord.id)}>{tr("查看任务详情")}</button>
               </aside>}
-            </div>
+            </ChatMessages>
             {currentQuestion && currentGoalId && <section className="chat-question" aria-labelledby="chat-question-heading">
                 <strong id="chat-question-heading">{tr("待回答的问题")}</strong>
                 <p>{currentQuestion.text}</p>

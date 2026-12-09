@@ -35,6 +35,58 @@ def profile(flavor='openai_images'):
 
 
 class ModelImagesTests(unittest.TestCase):
+    def test_invalid_reference_after_a_valid_one_is_rejected_before_any_provider_request(self):
+        adapter, seen = self.adapter()
+        with self.assertRaises(ValueError) as caught:
+            adapter.generate('Keep both', [FIRST, b'broken image'], size='1024x1024')
+        self.assertEqual(getattr(caught.exception, 'submission', None), 'not_sent')
+        self.assertEqual(seen, [])
+        self.assertIsNone(adapter.last_receipt)
+
+    def test_legacy_invalid_reference_never_creates_a_provider_client(self):
+        from agent.image_model import ImageModel
+        with patch('agent.image_model.httpx.Client', side_effect=AssertionError('Unexpected provider request')):
+            with self.assertRaises(ValueError) as caught:
+                ImageModel('fixture-ark-key', 'ep-enterprise-image', 'https://ark.example/api/v3').generate(
+                    'Keep both', [FIRST, b'broken image'], size='2K')
+        self.assertEqual(getattr(caught.exception, 'submission', None), 'not_sent')
+
+    def test_mpo_reference_is_prepared_before_openai_request_and_receipt_matches_wire_bytes(self):
+        from test_image_inputs import mpo_fixture
+        original = mpo_fixture(orientation=6)
+        adapter, seen = self.adapter()
+        adapter.generate('Preserve the first image', [original, FIRST], size='1024x1024')
+        request = seen[0]
+        message = BytesParser(policy=default).parsebytes(
+            b'Content-Type: ' + request.headers['content-type'].encode() + b'\r\nMIME-Version: 1.0\r\n\r\n' + request.content)
+        files = [part.get_payload(decode=True) for part in message.iter_parts() if part.get_filename()]
+        self.assertEqual(len(files), 2)
+        with Image.open(io.BytesIO(files[0])) as prepared:
+            self.assertEqual(prepared.format, 'PNG')
+            self.assertEqual(prepared.size, (12, 18))
+        self.assertEqual(files[1], FIRST)
+        self.assertEqual(adapter.last_receipt['referenceHashes'], [sha256(data).hexdigest() for data in files])
+        preparation = adapter.last_reference_preparations[0]
+        self.assertEqual(preparation.source_sha256, sha256(original).hexdigest())
+        self.assertEqual(preparation.raw, files[0])
+
+    def test_legacy_mpo_reference_is_a_primary_png_with_actual_wire_hash(self):
+        from agent.image_model import ImageModel
+        from test_image_inputs import mpo_fixture
+        original, seen = mpo_fixture(), []
+        factory = httpx.Client
+        def handle(request):
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(OUTPUT).decode()}]})
+        with patch('agent.image_model.httpx.Client', side_effect=lambda **kw: factory(transport=httpx.MockTransport(handle), **kw)):
+            adapter = ImageModel('fixture-ark-key', 'ep-enterprise-image', 'https://ark.example/api/v3')
+            adapter.generate('Keep primary', [original], size='2K')
+        uri = seen[0]['image'][0]
+        self.assertTrue(uri.startswith('data:image/png;base64,'))
+        wire = base64.b64decode(uri.split(',', 1)[1])
+        self.assertEqual(adapter.last_receipt['referenceHashes'], [sha256(wire).hexdigest()])
+        self.assertEqual(adapter.last_reference_preparations[0].source_sha256, sha256(original).hexdigest())
+
     def test_reference_dimensions_obey_declared_pixel_limit_before_submission(self):
         data=profile();data['capabilities']['maxPixels']=200
         adapter,seen=self.adapter(data)
@@ -210,7 +262,10 @@ class ModelImagesTests(unittest.TestCase):
         record = {'id': 'nr', 'startedAt': '2026-12-04T00:00:00Z'}
         executor._execute_builtin({'id': 'result', 'type': 'image.generate'},
             {'size': '1024x1024', 'count': 1}, {'prompt': 'Use source', 'references': [{'assetId': 'source'}]},
-            'task', {'source': {'id': 'source', 'version': 3}}, record, {'id': 'run', 'taskId': 'task'})
+            'task', {'source': {'id': 'source', 'taskId': 'task', 'kind': 'source',
+                'mimeType': 'image/png', 'version': 3,
+                'metadata': {'storage': {'sha256': sha256(FIRST).hexdigest()}}}},
+            record, {'id': 'run', 'taskId': 'task'})
         self.assertEqual(uploads[0]['metadata']['modelReceipt']['requestedModel'], 'account-enabled-image')
         self.assertEqual(records[-1]['modelReceipt']['referenceHashes'], [sha256(FIRST).hexdigest()])
 

@@ -38,15 +38,80 @@ def _delivery_scope_details(details):
             'currentScopeHash', 'requestedScopeHash', 'changedFields', 'nextAction')}
 
 
+_FIELD_INDEX = r'\[(?:0|[1-9][0-9]{0,6})\]'
+_ACCEPTANCE_PATH = re.compile(
+    rf'acceptance(?:\.(?:schemaVersion|revision|sourceMessageIds(?:{_FIELD_INDEX})?'
+    rf'|items(?:{_FIELD_INDEX}(?:\.(?:id|description|role|mediaType|expectedCount|production'
+    rf'|inputItemIds(?:{_FIELD_INDEX})?|checks(?:{_FIELD_INDEX}(?:\.(?:id|description|kind|rule|scope))?)?))?)?'
+    rf'|bindings(?:{_FIELD_INDEX}(?:\.(?:itemId|nodeId|output|indexes(?:{_FIELD_INDEX})?))?)?))?')
+_ACCEPTANCE_REASONS = {
+    'invalid_field': '请仅填写工具定义的验收字段。',
+    'object_required': '请提供对象。',
+    'array_required': '请提供数组。',
+    'nonempty_array_required': '请提供至少一项。',
+    'invalid_schema_version': '验收清单的 schemaVersion 必须为 1。',
+    'invalid_id': '请使用有效的 ID，长度不超过 128，仅允许字母、数字及后续的 _ . : -。',
+    'invalid_media_type': '请填写交付类别 ID，例如 image。文件的 MIME 类型属于素材元数据。',
+    'positive_integer_required': '请提供大于零的安全整数。',
+    'nonnegative_integer_required': '请提供从零开始的安全整数序号。',
+    'duplicate_entry': '同一清单内不能重复填写这个值。',
+    'nonempty_text_required': '请填写非空说明。',
+    'invalid_role': '请选择 intermediate 或 final。',
+    'invalid_production': '请选择 independent 或 batch。',
+    'invalid_kind': '请选择 structural 或 visual。',
+    'invalid_rule': '请选择受支持的确定性结构规则。',
+    'invalid_scope': '请选择 output、sources 或省略 scope。',
+    'unexpected_rule': '视觉条件请省略 rule。',
+    'unexpected_scope': '结构条件请省略 scope。',
+    'unknown_item': '请引用同一验收清单中的交付项。',
+    'cyclic_dependency': '交付项依赖不能形成循环。',
+    'unauthorized_source': '请引用当前目标或已声明历史目标的用户消息。',
+    'original_source_required': '需求来源必须包含目标和已声明历史目标的原始用户消息。',
+    'coverage_inputs_required': '引用覆盖检查需要声明来源交付项（inputItemIds）。如果无需检查来源覆盖，请移除此检查。',
+    'unknown_node': '交付绑定的节点不存在。',
+    'binding_output_mismatch': '图片节点的交付绑定应使用 images 输出。',
+    'binding_category_mismatch': '图片节点的交付类别应为 image。',
+    'binding_indexes_out_of_range': '交付绑定序号超出节点配置的输出数量。',
+    'independent_binding': '独立交付项必须使用自己的单张制作节点，不能共享批量输出。',
+    'binding_prompt_required': '独立交付节点必须绑定自己的提示词输入。',
+}
+ACCEPTANCE_FIELD_ERROR_LIMIT = 8
+GOAL_FIELD_HINTS = {
+    'plan': ('object_array_required', 'plan 必须是计划步骤对象组成的数组。'),
+    'status': ('invalid_status', '请选择工具定义的目标状态。'),
+    'requirement': ('text_required', 'requirement 必须是用户原文字符串。'),
+    'constraints': ('text_array_required', 'constraints 必须是字符串数组。'),
+    'continued_from_goal_id': ('text_required', 'continued_from_goal_id 必须是目标 ID 字符串。'),
+}
+
+
+def acceptance_field_error(path, code):
+    """Build diagnostics from known schema paths and reasons only."""
+    if (isinstance(path, str) and len(path) <= 100 and _ACCEPTANCE_PATH.fullmatch(path)
+            and isinstance(code, str) and code in _ACCEPTANCE_REASONS):
+        return {'path': path, 'code': code, 'message': _ACCEPTANCE_REASONS[code]}
+
+
+def _acceptance_error_details(details):
+    fields = details.get('fieldErrors') if isinstance(details, dict) else None
+    if not isinstance(fields, list):
+        return None
+    sanitized = [field for item in fields[:ACCEPTANCE_FIELD_ERROR_LIMIT] if isinstance(item, dict)
+                 and (field := acceptance_field_error(item.get('path'), item.get('code')))]
+    return {'fieldErrors': sanitized} if sanitized else None
+
+
 def api_error_problem(exc: httpx.HTTPStatusError, *, submission, message, preserve_message=False, code=None):
     """Read bounded platform diagnostics; exclude arbitrary response fields and provider bodies."""
     error = _api_error(exc)
     candidate = code or error.get('code')
     code = candidate if isinstance(candidate, str) and re.fullmatch(r'[A-Z][A-Z0-9_]{0,63}', candidate) else 'TOOL_FAILED'
-    if preserve_message and isinstance(error.get('message'), str):
+    if preserve_message and code != 'INVALID_ACCEPTANCE' and isinstance(error.get('message'), str):
         message = public_diagnostic_text(error['message'])[:1000] or message
     result = {'code': code, 'message': message, 'submission': submission}
     if code == 'DELIVERY_SCOPE_CHANGED' and (details := _delivery_scope_details(error.get('details'))):
+        result['details'] = details
+    if code == 'INVALID_ACCEPTANCE' and (details := _acceptance_error_details(error.get('details'))):
         result['details'] = details
     return result
 

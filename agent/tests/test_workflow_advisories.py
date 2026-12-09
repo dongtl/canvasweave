@@ -1,10 +1,12 @@
 import copy
 import json
 import unittest
+from unittest.mock import patch
 from langchain.tools import ToolRuntime
 from agent.canvas_tools import build_canvas_tools
 from agent.workflow_advisories import image_workflow_advisories
 from agent.v2 import validate_executable_graph
+from agent.node_definitions import DEFINITIONS, get_definition
 
 
 class WorkflowAdvisoryTests(unittest.TestCase):
@@ -12,7 +14,7 @@ class WorkflowAdvisoryTests(unittest.TestCase):
         self.graph = {'schemaVersion': 2, 'nodes': [
             {'id': 'document', 'type': 'document.extract', 'data': {'inputsValues': {
                 'files': {'type': 'constant', 'content': []}}}},
-            {'id': 'image', 'type': 'image.generate', 'data': {'config': {'size': '1728x2304'},
+            {'id': 'image', 'type': 'image.generate', 'data': {'config': {'size': '1728x2304', 'preserveReference': True},
                 'inputsValues': {'prompt': {'type': 'ref', 'content': ['document', 'text']}}}},
         ], 'edges': [{'sourceNodeID': 'document', 'targetNodeID': 'image'}]}
 
@@ -66,6 +68,46 @@ class WorkflowAdvisoryTests(unittest.TestCase):
         inputs['prompt'] = {'type': 'constant', 'content': '桌面上的红色水杯'}
         inputs['references'] = {'type': 'constant', 'content': [{'assetId': 'original'}]}
         self.assertEqual(image_workflow_advisories(self.graph, ['image']), [])
+
+    def test_omitted_reference_option_uses_catalog_default_through_admission(self):
+        graph = {'schemaVersion': 2, 'nodes': [
+            {'id': 'image', 'type': 'image.generate', 'definitionVersion': 1, 'data': {
+                'config': {'size': '1728x2304'},
+                'inputsValues': {'prompt': {'type': 'constant', 'content': 'Abstract blue circles'}}}},
+        ], 'edges': []}
+        self.assertFalse(get_definition('image.generate', 1)['defaults']['config']['preserveReference'])
+        before, submitted = copy.deepcopy(graph), []
+        class API:
+            def snapshot(_self, _id):
+                return {'task': {'id': 'task', 'revision': 7, 'graph': graph}, 'assets': []}
+            def submit_run(_self, _task, payload):
+                submitted.append(payload)
+                return {'run': {'id': 'admitted-default-run', 'status': 'queued'}}
+        tools = {item.name: item for item in build_canvas_tools(API(), 'task', 'run', lambda _: None, lambda: None)}
+        self.assertTrue(json.loads(tools['validate_workflow'].invoke({}))['readyForAgentRun'])
+        runtime = ToolRuntime(state={}, context=None, config={}, stream_writer=lambda _: None,
+                              tool_call_id='call-default', store=None)
+        self.assertIn('admitted-default-run', tools['run_nodes'].invoke({'expected_revision': 7, 'runtime': runtime}))
+        self.assertEqual(len(submitted), 1)
+        self.assertEqual(graph, before)
+
+    def test_reference_guard_respects_explicit_requirement_and_node_version(self):
+        definition = copy.deepcopy(get_definition('image.generate', 1))
+        definition['version'] = 2
+        definition['defaults']['config']['preserveReference'] = True
+        graph = {'nodes': [{'id': 'image', 'type': 'image.generate', 'definitionVersion': 2,
+                           'data': {'inputsValues': {'prompt': {'type': 'constant', 'content': 'A product photo'}}}}]}
+        with patch.dict(DEFINITIONS, {('image.generate', 2): definition}):
+            self.assertEqual([row['code'] for row in image_workflow_advisories(graph, ['image'])],
+                             ['PRESERVE_WITHOUT_REFERENCE'])
+            graph['nodes'][0]['data']['config'] = {'preserveReference': False}
+            self.assertEqual(image_workflow_advisories(graph, ['image']), [])
+            graph['nodes'][0]['data']['config'] = {'preserveReference': True}
+            self.assertEqual([row['code'] for row in image_workflow_advisories(graph, ['image'])],
+                             ['PRESERVE_WITHOUT_REFERENCE'])
+            graph['nodes'][0]['data']['inputsValues']['references'] = {
+                'type': 'constant', 'content': [{'assetId': 'original'}]}
+            self.assertEqual(image_workflow_advisories(graph, ['image']), [])
 
     def test_model_catalog_validation_and_run_submission_use_same_limits(self):
         self.graph['nodes'][1]['data']['config']['size'] = '1K'

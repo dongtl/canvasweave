@@ -77,6 +77,12 @@ A text-only main model can use a separate vision model. A vision-capable main mo
 
 Main/vision currently use chat protocols; `gemini_interactions` is an image adapter, not an Interactions chat client. Mask-based inpainting is not exposed by this release. Arbitrary non-square Gemini pixel sizes are rejected rather than silently approximated. Protocol support is covered by synthetic tests, and still needs verification against your actual enabled account.
 
+### Reference formats and validation
+
+Preflight and execution read the selected files and share format, byte, pixel and model-profile checks. PNG, JPEG and WebP keep their original bytes. JPG files containing MPO data use their primary frame, apply EXIF orientation and get a lossless PNG compatibility copy; the original remains intact. Invalid inputs are not silently resized, dropped or changed to text-only generation.
+
+Compatibility copies are stored locally with `metadata.preparedFrom` identifying the source asset, original hash and conversion version. Generated assets keep original selections in `referenceAssets`, map them to submitted images in `referencePreparations`, and record actual submitted byte hashes in `modelReceipt.referenceHashes`. Missing, undecodable or oversized references fail before submission; unavailable byte checks cannot report readiness.
+
 ## Check capabilities deliberately
 
 **Check configuration** makes zero model calls. It validates registration, credentials and declared required capability; it does not prove network access, billing, image quality or every parameter combination.

@@ -11,11 +11,32 @@ const imageInputs:Record<string,string[]> = {
   'image.generate':['references'], 'image.edit':['image','references'], 'image.layout':['image'], 'image.grid':['images']
 };
 const paidImageTypes = new Set(['image.generate','image.edit','image_generation','generate_image']);
-const bad = (message:string):never => {throw new ApiError(400,'INVALID_ACCEPTANCE',message);};
+function bad(path:string,code:string,message:string):never {
+  throw new ApiError(400,'INVALID_ACCEPTANCE',message,{fieldErrors:[{path:`acceptance${path?'.'+path:''}`,code,message}]});
+}
 const validId = (value:unknown):value is string => typeof value==='string' && value.length<=128 && /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(value);
-const validIds = (value:unknown):value is string[] =>
-  Array.isArray(value) && value.every(validId) && new Set(value).size===value.length;
 const positive = (value:unknown):value is number => Number.isSafeInteger(value) && Number(value)>0;
+
+function requiredId(value:unknown,path:string):string {
+  return validId(value)?value:bad(path,'invalid_id','请使用有效的 ID，长度不超过 128，仅允许字母、数字及后续的 _ . : -。');
+}
+
+function duplicate(value:unknown,seen:Set<unknown>,path:string) {
+  if(seen.has(value)) bad(path,'duplicate_entry','同一清单内不能重复填写这个值。');
+  seen.add(value);
+}
+
+function requiredIds(value:unknown,path:string,requireEntry=false):string[] {
+  if(!Array.isArray(value)) return bad(path,'array_required','请提供数组。');
+  if(requireEntry&&!value.length) return bad(path,'nonempty_array_required','请提供至少一项。');
+  const seen=new Set<unknown>();
+  return value.map((entry,index)=>{
+    const field=`${path}[${index}]`;
+    const id=requiredId(entry,field);
+    duplicate(id,seen,field);
+    return id;
+  });
+}
 
 export function referenceCoverageDeclarationIssue(item:AcceptanceItem):string|undefined {
   if(!item.inputItemIds?.length && item.checks.some(check=>check.kind==='structural'&&check.rule==='reference_coverage'))
@@ -23,54 +44,89 @@ export function referenceCoverageDeclarationIssue(item:AcceptanceItem):string|un
 }
 
 export function parseAcceptance(value:unknown):AcceptanceContract {
-  if(!object(value) || value.schemaVersion!==1 || !positive(value.revision) ||
-    !validIds(value.sourceMessageIds) || !value.sourceMessageIds.length ||
-    !Array.isArray(value.items) || !value.items.length || !Array.isArray(value.bindings))
-    return bad('验收清单格式无效');
-  const items = value.items.map((item):AcceptanceItem=>{
-    if(!object(item) || !validId(item.id) || !nonempty(item.description) || (item.role!=='intermediate'&&item.role!=='final') ||
-      !validId(item.mediaType) || !positive(item.expectedCount) || (item.production!=='independent'&&item.production!=='batch') ||
-      (item.inputItemIds!==undefined&&!validIds(item.inputItemIds)) || !Array.isArray(item.checks))
-      return bad('验收交付项格式无效');
-    const checks = item.checks.map((check):AcceptanceCheck=>{
-      if(!object(check) || !validId(check.id) || !nonempty(check.description)) return bad('验收条件格式无效');
-      const {id,description,kind,scope} = check;
-      if(kind==='visual' && check.rule===undefined && (scope===undefined||scope==='output'||scope==='sources'))
+  if(!object(value)) return bad('','object_required','请提供验收清单对象。');
+  if(value.schemaVersion!==1) return bad('schemaVersion','invalid_schema_version','验收清单的 schemaVersion 必须为 1。');
+  if(!positive(value.revision)) return bad('revision','positive_integer_required','请提供大于零的安全整数。');
+  const sourceMessageIds=requiredIds(value.sourceMessageIds,'sourceMessageIds',true);
+  if(!Array.isArray(value.items)) return bad('items','array_required','请提供数组。');
+  if(!value.items.length) return bad('items','nonempty_array_required','请提供至少一项。');
+  if(!Array.isArray(value.bindings)) return bad('bindings','array_required','请提供数组。');
+  const byId=new Map<string,number>();
+  const items = value.items.map((item,index):AcceptanceItem=>{
+    const path=`items[${index}]`;
+    if(!object(item)) return bad(path,'object_required','请提供一个交付项对象。');
+    const {description,role,mediaType,expectedCount,production}=item;
+    const id=requiredId(item.id,`${path}.id`);
+    if(byId.has(id)) return bad(`${path}.id`,'duplicate_entry','交付项 ID 必须唯一。');
+    byId.set(id,index);
+    if(!nonempty(description)) return bad(`${path}.description`,'nonempty_text_required','请填写非空说明。');
+    if(role!=='intermediate'&&role!=='final') return bad(`${path}.role`,'invalid_role','请选择 intermediate 或 final。');
+    if(!validId(mediaType)) return bad(`${path}.mediaType`,'invalid_media_type','请填写交付类别 ID，例如 image。文件的 MIME 类型属于素材元数据。');
+    if(!positive(expectedCount)) return bad(`${path}.expectedCount`,'positive_integer_required','请提供大于零的安全整数。');
+    if(production!=='independent'&&production!=='batch') return bad(`${path}.production`,'invalid_production','请选择 independent 或 batch。');
+    const inputItemIds=item.inputItemIds===undefined?undefined:requiredIds(item.inputItemIds,`${path}.inputItemIds`);
+    if(!Array.isArray(item.checks)) return bad(`${path}.checks`,'array_required','请提供数组。');
+    const seenChecks=new Set<unknown>();
+    const checks = item.checks.map((check,checkIndex):AcceptanceCheck=>{
+      const field=`${path}.checks[${checkIndex}]`;
+      if(!object(check)) return bad(field,'object_required','请提供一个验收条件对象。');
+      const id=requiredId(check.id,`${field}.id`);
+      duplicate(id,seenChecks,`${field}.id`);
+      const {description,kind,scope,rule}=check;
+      if(!nonempty(description)) return bad(`${field}.description`,'nonempty_text_required','请填写非空说明。');
+      if(kind==='visual') {
+        if(rule!==undefined) return bad(`${field}.rule`,'unexpected_rule','视觉条件请省略 rule。');
+        if(scope!==undefined&&scope!=='output'&&scope!=='sources')
+          return bad(`${field}.scope`,'invalid_scope','请选择 output、sources 或省略 scope。');
         return {id,description,kind,...(scope?{scope}:{})};
-      if(kind==='structural' && scope===undefined && rules.has(check.rule))
-        return {id,description,kind,rule:check.rule as StructuralRule};
-      return bad('结构条件必须使用受支持的确定性规则；视觉条件可以指定 output 或 sources 范围');
+      }
+      if(kind!=='structural') return bad(`${field}.kind`,'invalid_kind','请选择 structural 或 visual。');
+      if(scope!==undefined) return bad(`${field}.scope`,'unexpected_scope','结构条件请省略 scope。');
+      if(!rules.has(rule)) return bad(`${field}.rule`,'invalid_rule','请选择受支持的确定性结构规则。');
+      return {id,description,kind,rule:rule as StructuralRule};
     });
-    if(new Set(checks.map(check=>check.id)).size!==checks.length) return bad('验收条件 ID 重复');
-    const {id,description,role,mediaType,expectedCount,production,inputItemIds} = item;
     return {id,description,role,mediaType,expectedCount,production,...(inputItemIds?{inputItemIds}:{}),checks};
   });
-  const byId = new Map(items.map(item=>[item.id,item]));
-  if(byId.size!==items.length) return bad('交付项 ID 重复');
-  const checked = new Set<string>();
-  const visiting = new Set<string>();
-  const visit = (itemId:string) => {
-    if(checked.has(itemId)) return;
-    const item = byId.get(itemId);
-    if(!item || visiting.has(itemId)) return bad('交付项依赖不存在或形成循环');
-    visiting.add(itemId);
-    item.inputItemIds?.forEach(visit);
-    visiting.delete(itemId);
-    checked.add(itemId);
+  const checked = new Set<number>();
+  const visiting = new Set<number>();
+  const visit = (index:number) => {
+    if(checked.has(index)) return;
+    visiting.add(index);
+    items[index].inputItemIds?.forEach((id,inputIndex)=>{
+      const path=`items[${index}].inputItemIds[${inputIndex}]`;
+      const target=byId.get(id);
+      if(target===undefined) return bad(path,'unknown_item','请引用同一验收清单中的交付项。');
+      if(visiting.has(target)) return bad(path,'cyclic_dependency','交付项依赖不能形成循环。');
+      visit(target);
+    });
+    visiting.delete(index);
+    checked.add(index);
   };
-  byId.forEach(item=>visit(item.id));
-  const bindings = value.bindings.map((binding):AcceptanceBinding=>{
-    if(!object(binding) || !validId(binding.itemId) || !byId.has(binding.itemId) || !validId(binding.nodeId) || !validId(binding.output))
-      return bad('交付绑定引用无效');
-    const {itemId,nodeId,output,indexes} = binding;
-    if(indexes!==undefined && (!Array.isArray(indexes) || !indexes.length ||
-      !indexes.every(index=>Number.isSafeInteger(index)&&index>=0) || new Set(indexes).size!==indexes.length))
-      return bad('交付绑定的输出序号无效');
+  items.forEach((_,index)=>visit(index));
+  const seenBindings=new Set<unknown>();
+  const bindings = value.bindings.map((binding,index):AcceptanceBinding=>{
+    const path=`bindings[${index}]`;
+    if(!object(binding)) return bad(path,'object_required','请提供一个交付绑定对象。');
+    const itemId=requiredId(binding.itemId,`${path}.itemId`);
+    if(!byId.has(itemId)) return bad(`${path}.itemId`,'unknown_item','请引用同一验收清单中的交付项。');
+    const nodeId=requiredId(binding.nodeId,`${path}.nodeId`);
+    const output=requiredId(binding.output,`${path}.output`);
+    const {indexes}=binding;
+    if(indexes!==undefined) {
+      const field=`${path}.indexes`;
+      if(!Array.isArray(indexes)) return bad(field,'array_required','请提供数组。');
+      if(!indexes.length) return bad(field,'nonempty_array_required','请提供至少一项，或省略 indexes。');
+      const seenIndexes=new Set<unknown>();
+      indexes.forEach((entry,offset)=>{
+        const member=`${field}[${offset}]`;
+        if(!Number.isSafeInteger(entry)||entry<0) return bad(member,'nonnegative_integer_required','请提供从零开始的安全整数序号。');
+        duplicate(entry,seenIndexes,member);
+      });
+    }
+    duplicate(JSON.stringify([itemId,nodeId,output]),seenBindings,path);
     return {itemId,nodeId,output,...(indexes?{indexes}:{})};
   });
-  if(new Set(bindings.map(binding=>JSON.stringify([binding.itemId,binding.nodeId,binding.output]))).size!==bindings.length)
-    return bad('交付绑定重复');
-  return {schemaVersion:1,revision:value.revision,sourceMessageIds:value.sourceMessageIds,items,bindings};
+  return {schemaVersion:1,revision:value.revision,sourceMessageIds,items,bindings};
 }
 
 export function isPaidImageNode(node:WorkflowNode) {
@@ -83,20 +139,30 @@ function knownImageCount(node:WorkflowNode):number|undefined {
   return positive(count) ? count : 0;
 }
 
-export function bindingIssue(contract:AcceptanceContract, binding:AcceptanceBinding, graph:Workflow):string|undefined {
+function bindingFieldIssue(contract:AcceptanceContract,binding:AcceptanceBinding,graph:Workflow):
+  {field:'mediaType'|'nodeId'|'output'|'indexes';code:string;message:string}|undefined {
   const node = graph.nodes.find(node=>node.id===binding.nodeId);
   const item = contract.items.find(item=>item.id===binding.itemId)!;
-  if(!node) return '交付绑定的节点不存在';
+  if(!node) return {field:'nodeId',code:'unknown_node',message:'交付绑定的节点不存在'};
   const count = knownImageCount(node);
-  if(count!==undefined && (binding.output!=='images' || item.mediaType!=='image')) return '交付绑定与已知节点输出类型不一致';
-  if(count!==undefined && (!count || binding.indexes?.some(index=>index>=count))) return '交付绑定序号超出节点配置的输出数量';
+  if(count!==undefined && binding.output!=='images')
+    return {field:'output',code:'binding_output_mismatch',message:'图片节点的交付绑定应使用 images 输出。'};
+  if(count!==undefined && item.mediaType!=='image')
+    return {field:'mediaType',code:'binding_category_mismatch',message:'图片节点的交付类别应为 image。'};
+  if(count!==undefined && (!count || binding.indexes?.some(index=>index>=count)))
+    return {field:'indexes',code:'binding_indexes_out_of_range',message:'交付绑定序号超出节点配置的输出数量'};
   if(item.production==='independent' && ((count!==undefined&&count!==1) || contract.bindings.some(other=>other.nodeId===node.id&&other.itemId!==item.id)))
-    return '独立交付项必须使用自己的单张制作节点，不能共享批量输出';
+    return {field:'nodeId',code:'independent_binding',message:'独立交付项必须使用自己的单张制作节点，不能共享批量输出'};
   if(item.production==='independent' && isPaidImageNode(node)) {
     const prompt=node.data.inputsValues?.prompt;
     if(!(prompt?.type==='ref'||((prompt?.type==='constant'||prompt?.type==='template')&&nonempty(prompt.content))||
-      (!prompt&&nonempty(node.data.prompt)))) return '独立交付节点必须绑定自己的提示词输入';
+      (!prompt&&nonempty(node.data.prompt))))
+      return {field:'nodeId',code:'binding_prompt_required',message:'独立交付节点必须绑定自己的提示词输入'};
   }
+}
+
+export function bindingIssue(contract:AcceptanceContract,binding:AcceptanceBinding,graph:Workflow):string|undefined {
+  return bindingFieldIssue(contract,binding,graph)?.message;
 }
 
 export function itemCountIssue(contract:AcceptanceContract, item:AcceptanceItem, graph:Workflow):string|undefined {
@@ -294,9 +360,11 @@ export function applyAcceptance(workspace:Workspace, task:Task, runs:Run[], run:
     requiredSources.push(ancestor.parentRunId);
     ancestorId = ancestor.continuedFromGoalId;
   }
-  if(contract.sourceMessageIds.some(id=>!eligible.some(message=>message.id===id)) ||
-    requiredSources.some(runId=>!eligible.some(message=>message.runId===runId&&contract.sourceMessageIds.includes(message.id))))
-    return bad('需求来源必须包含目标原始用户消息，且只引用当前目标或已声明历史目标的用户消息');
+  const unauthorizedSource=contract.sourceMessageIds.findIndex(id=>!eligible.some(message=>message.id===id));
+  if(unauthorizedSource!==-1)
+    return bad(`sourceMessageIds[${unauthorizedSource}]`,'unauthorized_source','请引用当前目标或已声明历史目标的用户消息。');
+  if(requiredSources.some(runId=>!eligible.some(message=>message.runId===runId&&contract.sourceMessageIds.includes(message.id))))
+    return bad('sourceMessageIds','original_source_required','需求来源必须包含目标和已声明历史目标的原始用户消息。');
   const substantive = !previous || !isDeepStrictEqual(previous.items,contract.items) ||
     !isDeepStrictEqual(previous.sourceMessageIds,contract.sourceMessageIds);
   if(run.operation==='delegate' && substantive) fail('ACCEPTANCE_AUTHORITY_REQUIRED','专家不能修改主目标需求',409);
@@ -306,13 +374,18 @@ export function applyAcceptance(workspace:Workspace, task:Task, runs:Run[], run:
     fail('ACCEPTANCE_AUTHORITY_REQUIRED','接续运行只能补齐交付绑定',409);
   if(!previous && (run.status!=='running'||(!chat&&run.operation!=='resume')))
     fail('ACCEPTANCE_AUTHORITY_REQUIRED','当前运行不能创建验收清单',409);
-  for(const item of contract.items) {
+  for(const [index,item] of contract.items.entries()) {
     const issue = referenceCoverageDeclarationIssue(item);
-    if(issue) return bad(`交付项 ${item.id}：${issue}`);
+    if(issue) return bad(`items[${index}].inputItemIds`,'coverage_inputs_required',issue);
   }
-  for(const binding of contract.bindings) {
-    const issue = bindingIssue(contract,binding,task.graph);
-    if(issue) return bad(issue);
+  for(const [index,binding] of contract.bindings.entries()) {
+    const issue = bindingFieldIssue(contract,binding,task.graph);
+    if(issue) {
+      const path=issue.field==='mediaType'
+        ? `items[${contract.items.findIndex(item=>item.id===binding.itemId)}].mediaType`
+        : `bindings[${index}].${issue.field}`;
+      return bad(path,issue.code,issue.message);
+    }
   }
   goal.acceptance = contract;
   event(workspace,task.id,'goal.acceptance_updated',{previous,acceptance:contract},{goalId:goal.id,runId:run.id});

@@ -131,3 +131,40 @@ test('six saved outputs and missing reference-check declarations produce a factu
     setLocale('zh-CN', { persist: false });
   }
 });
+
+test('a zero-output delivery plan produces preparation facts rather than saved-result checks in both languages',()=>{
+  const record:ActivityDetail={...activity,status:'needs_plan',delivery:{status:'needs_plan',goalId:'goal',scopeHash:'',items:[],issues:[]}};
+  try{
+    setLocale('zh-CN',{persist:false});
+    assert.deepEqual(conversation.taskRecordFacts(record),['本轮尚无已保存成果。计划、输入或检查要求仍需完善，请在任务详情查看具体原因。']);
+    setLocale('en',{persist:false});
+    assert.deepEqual(conversation.taskRecordFacts(record),['No outputs are saved for this round. The plan, inputs, or check requirements still need work. See task details for the reason.']);
+    const submitted:ActivityDetail={...record,status:'not_checked',runs:[{...run,operation:'execute'}]};
+    assert.deepEqual(conversation.taskRecordFacts(submitted),['No outputs are saved for this round. See task details for unfinished steps and check requirements.']);
+  }finally{setLocale('zh-CN',{persist:false});}
+});
+
+test('zero-output preflight facts use submission evidence while reference checks keep their distinct source meaning',()=>{
+  const issue:ActivityDetail['issues'][number]={id:'preflight',code:'INVALID_REFERENCE',state:'open',phase:'preflight',submission:'not_sent',needsUserAction:false,createdAt:end,message:'private detail'};
+  const record:ActivityDetail={...activity,status:'needs_plan',issues:[issue]};
+  const source:ActivityDetail['sources'][number]={assetId:'source',version:1,filename:'saved.png',mimeType:'image/png',url:'/assets',role:'uploaded',outputAssetIds:[],evidence:'uploaded'};
+  try{
+    setLocale('en',{persist:false});
+    assert.deepEqual(conversation.taskRecordFacts(record),['No outputs are saved for this round. The affected request was blocked before execution and was not submitted for generation. See task details for the reason.']);
+    assert.deepEqual(conversation.taskRecordFacts({...record,sources:[source],issues:[{...issue,code:'REFERENCE_COVERAGE_SOURCES_REQUIRED',phase:'review',submission:'unknown'}]}),[
+      'No outputs are saved for this round. The plan, inputs, or check requirements still need work. See task details for the reason.',
+      'The reference checks are incomplete. You can keep using the materials already saved.',
+    ]);
+  }finally{setLocale('zh-CN',{persist:false});}
+});
+
+test('saved-result checks remain available for positive output counts',()=>{
+  const record:ActivityDetail={...activity,status:'needs_plan',outputCount:2,delivery:{status:'needs_plan',goalId:'goal',scopeHash:'',items:[],issues:[]}};
+  assert.deepEqual(conversation.taskRecordFacts(record),['已有结果的检查记录还不完整。']);
+  assert.deepEqual(conversation.taskRecordFacts({...record,status:'not_checked'}),['已有结果的检查记录还不完整。']);
+  const output:ActivityDetail['outputs'][number]={id:'earlier',kind:'file',assetId:'earlier',version:1,filename:'earlier.png',mimeType:'image/png',url:'/assets',missing:false,checks:[]};
+  assert.deepEqual(conversation.taskRecordFacts({...record,outputCount:0,outputs:[output]}),['已保存一项成果，可在任务详情中查看。','已保存的文件仍可查看，本轮尚无交付成果。请在任务详情查看当前计划、输入与检查要求。']);
+  assert.deepEqual(conversation.taskRecordFacts({...record,outputCount:0,outputs:[{...output,kind:'text',value:'an obsolete note'}]}),['本轮尚无已保存成果。计划、输入或检查要求仍需完善，请在任务详情查看具体原因。']);
+  assert.deepEqual(conversation.taskRecordFacts({...record,outputCount:0,outputs:[{...output,missing:true}]}),['部分成果文件已无法打开。','本轮尚无已保存成果。计划、输入或检查要求仍需完善，请在任务详情查看具体原因。']);
+  assert.deepEqual(conversation.taskRecordFacts({...record,outputCount:0,currentInputsChanged:true}),['当前画布输入已变化，需按最新输入核对计划与要求。','本轮尚无已保存成果。计划、输入或检查要求仍需完善，请在任务详情查看具体原因。']);
+});

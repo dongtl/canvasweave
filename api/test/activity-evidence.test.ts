@@ -32,6 +32,19 @@ test('三条前置拒绝只由同范围实际提交的成功回执解决，保�
   d.events[3].resolutionScope='another';result=projectActivity(d,d.goals[0]);assert.equal(result.resolvedIssueCount,0);
   d.events[3].resolutionScope='scope';d.events[0].problem!.submission='unknown';result=projectActivity(d,d.goals[0]);assert.equal(result.resolvedIssueCount,2);
 });
+test('activity issues preserve read and write tool names when submission is unknown',()=>{
+  const d=fixture();
+  d.events=['get_latest_task','read_workspace_document','patch_workflow'].map((toolName,index)=>({
+    id:'unknown-'+index,taskId:'p',runId:'r',type:'tool.failed',toolName,toolCallId:'call-'+index,sequence:index+1,createdAt:time,
+    problem:{code:'TOOL_FAILED',message:'Tool outcome is unavailable',submission:'unknown',scope:'a'.repeat(64)},
+  }));
+  const issues=projectActivity(d,d.goals[0]).issues;
+  assert.deepEqual(issues.map(issue=>({toolName:issue.toolName,submission:issue.submission})),[
+    {toolName:'get_latest_task',submission:'unknown'},
+    {toolName:'read_workspace_document',submission:'unknown'},
+    {toolName:'patch_workflow',submission:'unknown'},
+  ]);
+});
 test('成果计数不把历史版本当成额外交付，默认显示本次检查对应版本',()=>{
   const d=fixture();const old={...d.assets.at(-1)!,id:'past',version:1};d.assets.push(old);
   d.assets.find(a=>a.id==='out')!.version=2;

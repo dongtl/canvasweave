@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/app.js';
-import { applyOperations, validateGraph, validateMaterialRefs } from '../src/domain.js';
+import { ApiError, applyOperations, validateGraph, validateMaterialRefs } from '../src/domain.js';
 import type { Workflow, WorkflowNode, NodeRun } from '../src/contracts.js';
 import { nodeResultIsStale } from '../src/workflow-staleness.js';
 
@@ -49,10 +49,10 @@ test('node catalog proxy supplies Agent authentication and rejects an invalid up
 test('v2 constants cannot smuggle foreign or wrong-version asset references',()=>{
   const graph:Workflow={schemaVersion:2,nodes:[node('input','input')],edges:[]};
   graph.nodes[0].data.inputsValues={files:{type:'constant',content:[{assetId:'missing'}]}};
-  assert.throws(()=>validateMaterialRefs(graph,[]),/material|asset/i);
+  assert.throws(()=>validateMaterialRefs(graph,[]),(error:unknown)=>error instanceof ApiError&&error.code==='INVALID_ASSET');
   const asset={id:'ours',taskId:'t',kind:'source' as const,filename:'a.png',mimeType:'image/png',version:1,url:'',metadata:{},createdAt:''};
   graph.nodes[0].data.inputsValues.files={type:'constant',content:{nested:{assetId:'ours',version:2}}};
-  assert.throws(()=>validateMaterialRefs(graph,[asset]),/material|asset/i);
+  assert.throws(()=>validateMaterialRefs(graph,[asset]),(error:unknown)=>error instanceof ApiError&&error.code==='ASSET_REFERENCE_VERSION_MISMATCH');
   graph.nodes[0].data.inputsValues.files={type:'constant',content:[{assetId:'ours',version:1,mimeType:'image/png'}]};
   assert.doesNotThrow(()=>validateMaterialRefs(graph,[asset]));
 });
@@ -66,9 +66,9 @@ test('every collection constant is checked for asset version and MIME, and the c
   ]};
   graph.nodes[1].data.inputsValues = {files:value};
   assert.doesNotThrow(() => validateMaterialRefs(graph,[asset]));
-  for (const changed of [{version:1},{mimeType:'image/jpeg'}]) {
+  for (const [changed,code] of [[{version:1},'ASSET_REFERENCE_VERSION_MISMATCH'],[{mimeType:'image/jpeg'},'ASSET_REFERENCE_MIME_MISMATCH']] as const) {
     value.content[1] = {type:'constant',content:[{nested:{assetId:'ours',version:2,mimeType:'image/png',...changed}}]};
-    assert.throws(() => validateMaterialRefs(graph,[asset]),/material/i);
+    assert.throws(() => validateMaterialRefs(graph,[asset]),(error:unknown)=>error instanceof ApiError&&error.code===code);
   }
   const layout = structuredClone(graph);
   layout.nodes[0].position.x = 100;

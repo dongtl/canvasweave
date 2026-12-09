@@ -2,21 +2,81 @@
 from __future__ import annotations
 
 import json
+import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from deepagents.middleware.summarization import SummarizationMiddleware, ContextOverflowError, _is_context_overflow
 from langchain_core.messages import SystemMessage
+from openai import APIConnectionError
 
 from .diagnostics import event
 from .canvas_context import canvas_data_block, canvas_value, canvas_projection_candidates
+from .runtime_control import RunInterrupted
 
 
 class CanvasContextBudgetError(RuntimeError):
     """The current authoritative controls cannot fit without losing facts."""
 
 
+class ConversationContextError(ContextOverflowError):
+    """The conversation model exhausted native context recovery."""
+
+
 _UNSET = object()
+_ARK_MESSAGE_TOKEN_LIMIT = re.compile(
+    r'total tokens of image and text exceed max message tokens(?:\.(?: request id: [a-z0-9_-]{1,128})?)?',
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _is_ark_message_token_limit(error):
+    if isinstance(error, httpx.HTTPStatusError):
+        try:
+            body = error.response.json()
+        except (ValueError, httpx.ResponseNotRead):
+            return False
+    else:
+        body = getattr(error, 'body', None)
+    if isinstance(body, dict):
+        body = body.get('error', body)
+        if not isinstance(body, dict):
+            return False
+        code, message = body.get('code'), body.get('message')
+    else:
+        code, message = getattr(error, 'code', None), getattr(error, 'message', None)
+    return (code == 'InvalidParameter' and isinstance(message, str)
+            and _ARK_MESSAGE_TOKEN_LIMIT.fullmatch(message.strip()) is not None)
+
+
+def _is_wrapped_context_rejection(error):
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, ContextOverflowError):
+            return True
+        if isinstance(error, (RunInterrupted, httpx.RequestError, APIConnectionError, OSError)):
+            return False
+        status = (error.response.status_code if isinstance(error, httpx.HTTPStatusError)
+                  else getattr(error, 'status_code', None))
+        if status is not None:
+            return _is_context_overflow(error) or status == 400 and _is_ark_message_token_limit(error)
+        # Prefer an explicit cause and respect `raise ... from None`. A
+        # stop, top-level rejection or transport error takes precedence over stale causes.
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return False
+
+
+@contextmanager
+def _adapt_provider_context_rejection():
+    try:
+        yield
+    except Exception as error:
+        if isinstance(error, ContextOverflowError) or not _is_wrapped_context_rejection(error):
+            raise
+        raise ContextOverflowError('The provider rejected the conversation input size') from None
 
 
 @dataclass(frozen=True)
@@ -148,8 +208,7 @@ class ModelContextMiddleware(SummarizationMiddleware):
         """Try a strictly smaller structured view after real provider rejection.
 
         This compares native token estimates without inventing an unknown model
-        window. The original provider exception remains available to the SDK's
-        own archive/cutoff recovery if this single canvas-only retry also fails.
+        window. A further overflow enters the SDK's own archive/cutoff recovery.
         """
         value = self.current_data() if self.current_data else None
         stable = request.override(system_message=original.system_message)
@@ -166,12 +225,12 @@ class ModelContextMiddleware(SummarizationMiddleware):
         return smallest
 
     def wrap_model_call(self, request, handler):
-        if self.standalone_request and self.standalone_request():
-            # The terminal middleware supplies its own bounded facts-only input.
-            # Keep full native history intact for the next interactive turn.
-            return handler(request)
         # Native counting, cutoff mapping, archive and overflow retries all see
         # this system input. No temporary message is inserted into SDK state.
+        def dispatch(prepared):
+            with _adapt_provider_context_rejection():
+                return handler(prepared)
+
         narrowed = False
         def refreshed_handler(prepared):
             nonlocal narrowed
@@ -179,7 +238,7 @@ class ModelContextMiddleware(SummarizationMiddleware):
             if narrowed:
                 refreshed = self._overflow_canvas_request(request, refreshed) or refreshed
             try:
-                return handler(refreshed)
+                return dispatch(refreshed)
             except Exception as original_error:
                 if narrowed or self._input_budget(refreshed) is not None or not _is_context_overflow(original_error):
                     raise
@@ -187,15 +246,20 @@ class ModelContextMiddleware(SummarizationMiddleware):
                 if retry is None:
                     raise
                 narrowed = True
-                try:
-                    return handler(retry)
-                except Exception as retry_error:
-                    if not _is_context_overflow(retry_error):
-                        raise
-                    raise original_error from retry_error
-        return super().wrap_model_call(self._with_current_data(request), refreshed_handler)
+                return dispatch(retry)
+        try:
+            if self.standalone_request and self.standalone_request():
+                # The terminal middleware supplies its own bounded facts-only input.
+                return dispatch(request)
+            return super().wrap_model_call(self._with_current_data(request), refreshed_handler)
+        except ContextOverflowError:
+            raise ConversationContextError('Conversation context recovery exhausted') from None
 
     async def awrap_model_call(self, request, handler):
+        async def dispatch(prepared):
+            with _adapt_provider_context_rejection():
+                return await handler(prepared)
+
         narrowed = False
         async def refreshed_handler(prepared):
             nonlocal narrowed
@@ -203,7 +267,7 @@ class ModelContextMiddleware(SummarizationMiddleware):
             if narrowed:
                 refreshed = self._overflow_canvas_request(request, refreshed) or refreshed
             try:
-                return await handler(refreshed)
+                return await dispatch(refreshed)
             except Exception as original_error:
                 if narrowed or self._input_budget(refreshed) is not None or not _is_context_overflow(original_error):
                     raise
@@ -211,13 +275,13 @@ class ModelContextMiddleware(SummarizationMiddleware):
                 if retry is None:
                     raise
                 narrowed = True
-                try:
-                    return await handler(retry)
-                except Exception as retry_error:
-                    if not _is_context_overflow(retry_error):
-                        raise
-                    raise original_error from retry_error
-        return await super().awrap_model_call(self._with_current_data(request), refreshed_handler)
+                return await dispatch(retry)
+        try:
+            if self.standalone_request and self.standalone_request():
+                return await dispatch(request)
+            return await super().awrap_model_call(self._with_current_data(request), refreshed_handler)
+        except ContextOverflowError:
+            raise ConversationContextError('Conversation context recovery exhausted') from None
 
     def _input_budget(self, request):
         output = max([0, *[value for key in ('max_tokens', 'max_completion_tokens', 'max_output_tokens')
@@ -242,11 +306,14 @@ class ModelContextMiddleware(SummarizationMiddleware):
               operation='model_window_or_provider_overflow', messageCount=len(messages))
         if self.emit:
             self.emit({'type': 'status', 'text': '上下文需要压缩：历史已完整归档，可按需继续读取。'})
-        result = super()._create_summary(messages)
+        # The native summary uses its own model call and retry policy.
+        with _adapt_provider_context_rejection():
+            result = super()._create_summary(messages)
         event('context.compaction_completed', 'History summary completed; original is readable', messageCount=len(messages))
         return result
 
     async def _acreate_summary(self, messages):
         if self.refresh_data:
             self.refresh_data()
-        return await super()._acreate_summary(messages)
+        with _adapt_provider_context_rejection():
+            return await super()._acreate_summary(messages)

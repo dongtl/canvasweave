@@ -25,6 +25,7 @@ import {deriveDeliveryReport, executionImageNodeIds, goalImageWorkRequired, isIm
 import {claimDeliverySession, closeDeliveryOwner, deliveryHistory, saveDeliveryObservation, saveDeliveryReview, sessionView} from './delivery-store.js';
 import {listActivities,activityDetail,activityDiagnostics,loadActivityData,type ActivityQuery} from './activity-store.js';
 import {executionEvidenceScope,projectActivity,projectToolIssues} from './activity.js';
+import {graphEditEvidenceScopes} from './graph-edit-evidence.js';
 import {normalizeLocale} from './locale.js';
 import {ModelService,requiredModelPurposes,localModelSnapshot} from './models.js';
 import type {ModelCheck,ModelCheckRequest} from './contracts.js';
@@ -120,7 +121,7 @@ export class Store {
       JOIN ${db.table('media_workflow_runs')} r ON r.id=e.run_id
       WHERE e.task_id=? AND json_extract(r.body,'$.goalId')=? AND
         ((e.type='tool.failed' AND json_type(e.body,'$.problem')='object') OR
-          (e.type='tool.completed' AND json_type(e.body,'$.resolvesToolCallIds')='array')) ORDER BY e.sequence`,[taskId,goal.id]);
+          (e.type='tool.completed' AND (json_type(e.body,'$.resolvesToolCallIds')='array' OR json_type(e.body,'$.resolvesToolCalls')='array'))) ORDER BY e.sequence`,[taskId,goal.id]);
     return projectToolIssues(rows.map(row=>JSON.parse(row.body) as ConversationEvent),runs.filter(run=>run.goalId===goal.id))
       .filter(issue=>issue.state==='open');
   }
@@ -386,7 +387,8 @@ export class Store {
         nodeIds:[...new Set((input.operations as any[]).map(operation=>operation.id??operation.node?.id).filter(Boolean))],operations:input.operations};
       event(w,taskId,'command.applied',changes,{commandId:input.commandId});
       const result={task:next,commandId:input.commandId,changes,semanticRevision:w.semanticRevision,layoutRevision:w.layoutRevision};
-      w.commands[input.commandId]={fingerprint,result};
+      const conversation=await db.one(`SELECT MAX(sequence) AS sequence FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=?`,[taskId]);
+      w.commands[input.commandId]={fingerprint,result,afterConversationSequence:Number(conversation?.sequence??0)};
       return result;
     });
   }
@@ -815,13 +817,38 @@ export class Store {
         if(!command||JSON.parse(command.fingerprint).parentRunId!==runId)
           throw new ApiError(400,'INVALID_EVENT','Command does not belong to this turn');
       }
-      if(input.resolvesToolCallIds?.length) {
-        const linked=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[input.relatedRunId,taskId]));
-        if(!linked||linked.operation!=='execute'||input.resolutionScope!==executionEvidenceScope(linked))throw new ApiError(400,'INVALID_EVENT','解决证据不匹配实际提交范围');
-        for(const callId of input.resolvesToolCallIds) {
-          const row=await db.one(`SELECT body FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=? AND run_id=? AND type='tool.failed' AND json_extract(body,'$.toolCallId')=? ORDER BY sequence DESC LIMIT 1`,[taskId,runId,callId]);
+      if(input.resolvesToolCallIds?.length||input.resolvesToolCalls?.length) {
+        const references=[...new Map([...(input.resolvesToolCallIds??[]).map(toolCallId=>({runId,toolCallId})),...(input.resolvesToolCalls??[])].map(ref=>[JSON.stringify([ref.runId,ref.toolCallId]),ref])).values()];
+        const owner=JSON.parse(run.body) as Run;
+        const allowedOrigins=new Set([runId]);
+        if(owner.operation==='resume'&&owner.goalId){
+          let ancestor=owner;
+          while(ancestor.parentRunId&&!allowedOrigins.has(ancestor.parentRunId)){
+            const parent=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[ancestor.parentRunId,taskId]));
+            if(!parent||parent.goalId!==owner.goalId)break;
+            allowedOrigins.add(parent.id);ancestor=parent;
+          }
+        }
+        let afterConversationSequence:number|undefined;
+        if(input.toolName==='run_nodes'){
+          const linked=parse<Run>(await db.one(`SELECT body FROM ${db.table('media_workflow_runs')} WHERE id=? AND task_id=?`,[input.relatedRunId,taskId]));
+          if(!linked||linked.operation!=='execute'||input.resolutionScope!==executionEvidenceScope(linked))throw new ApiError(400,'INVALID_EVENT','解决证据不匹配实际提交范围');
+        }else{
+          const workspace=await readWorkspace(db,taskId);
+          const command=input.commandId&&Object.hasOwn(workspace.commands,input.commandId)?workspace.commands[input.commandId]:undefined;
+          const saved=command&&JSON.parse(command.fingerprint);
+          if(!saved||saved.parentRunId!==runId||!graphEditEvidenceScopes(String(input.toolName),saved.operations).includes(input.resolutionScope!))
+            throw new ApiError(400,'INVALID_EVENT','解决证据不匹配已保存修改的工具、节点与字段范围');
+          afterConversationSequence=command!.afterConversationSequence;
+          if(afterConversationSequence===undefined)throw new ApiError(400,'INVALID_EVENT','修改回执缺少问题之后保存的依据');
+        }
+        for(const ref of references) {
+          if(!allowedOrigins.has(ref.runId))throw new ApiError(400,'INVALID_EVENT','问题来源不属于本次恢复的同目标祖先调用');
+          const row=await db.one(`SELECT body FROM ${db.table('media_workflow_conversation_events')} WHERE task_id=? AND run_id=? AND type='tool.failed' AND json_extract(body,'$.toolCallId')=? ORDER BY sequence DESC LIMIT 1`,[taskId,ref.runId,ref.toolCallId]);
           const failed=row?JSON.parse(row.body) as ConversationEvent:undefined;
-          if(!failed||failed.toolName!=='run_nodes'||failed.problem?.submission!=='not_sent'||failed.problem.scope!==input.resolutionScope)throw new ApiError(400,'INVALID_EVENT','原问题缺少同范围的前置校验证据');
+          if(!failed||failed.toolName!==input.toolName||failed.problem?.submission!=='not_sent'||failed.problem.scope!==input.resolutionScope||
+              (ref.runId!==runId&&Date.parse(failed.createdAt)>Date.parse(owner.createdAt))||
+              (afterConversationSequence!==undefined&&failed.sequence>afterConversationSequence))throw new ApiError(400,'INVALID_EVENT','原问题缺少同范围的前置校验证据');
         }
       }
       if(input.readAssets?.length) {

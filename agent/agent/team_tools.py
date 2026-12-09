@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable
 from typing import Annotated, Literal
@@ -9,18 +10,55 @@ from typing import Annotated, Literal
 import httpx
 from langchain.tools import ToolRuntime
 from langchain_core.tools import ToolException, tool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
 
-from .business import api_error_code, api_error_problem
+from .business import ACCEPTANCE_FIELD_ERROR_LIMIT, GOAL_FIELD_HINTS, acceptance_field_error, api_error_code, api_error_problem
 
 
 class _AcceptanceFields(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
+    model_config = ConfigDict(extra='forbid', strict=True, hide_input_in_errors=True)
+
+
+def _integer_from_json(value):
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _unique_entries(values):
+    if len(values) != len(set(values)):
+        raise PydanticCustomError('duplicate_entry', 'Entries must be unique.')
+    return values
+
+
+# Match the API's ECMAScript trim locally. Providers consume a plain string schema.
+_NON_WHITESPACE = re.compile(r'[^\x09-\x0d\x20\xA0\u1680\u2000-\u200A\u2028\u2029\u202f\u205f\u3000\ufeff]')
+
+
+def _nonblank_description(value: str) -> str:
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError:
+        raise PydanticCustomError('string_unicode', 'Description must be valid Unicode.') from None
+    if not _NON_WHITESPACE.search(value):
+        raise PydanticCustomError('nonempty_text_required', 'Description must contain a non-whitespace character.')
+    return value
+
+
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+_AcceptanceId = Annotated[str, Field(max_length=128, pattern=r'^[A-Za-z0-9][A-Za-z0-9_.:-]*$')]
+_Description = Annotated[str, AfterValidator(_nonblank_description), Field(description='Non-blank acceptance description.')]
+_PositiveInteger = Annotated[int, Field(ge=1, le=_MAX_SAFE_INTEGER), BeforeValidator(_integer_from_json)]
+_OutputIndex = Annotated[int, Field(ge=0, le=_MAX_SAFE_INTEGER), BeforeValidator(_integer_from_json)]
+_Ids = Annotated[list[_AcceptanceId], AfterValidator(_unique_entries), Field(json_schema_extra={'uniqueItems': True})]
+_Indexes = Annotated[list[_OutputIndex], AfterValidator(_unique_entries),
+                     Field(min_length=1, json_schema_extra={'uniqueItems': True})]
 
 
 class _Check(_AcceptanceFields):
-    id: str
-    description: str
+    id: _AcceptanceId
+    description: _Description
 
 
 class _StructuralCheck(_Check):
@@ -34,29 +72,54 @@ class _VisualCheck(_Check):
 
 
 class _AcceptanceItem(_AcceptanceFields):
-    id: str
-    description: str
+    id: _AcceptanceId
+    description: _Description
     role: Literal['intermediate', 'final']
-    mediaType: str
-    expectedCount: int = Field(ge=1)
+    mediaType: _AcceptanceId = Field(description='Delivery category ID, for example image. MIME types belong to asset metadata.')
+    expectedCount: _PositiveInteger
     production: Literal['independent', 'batch']
-    inputItemIds: list[str] | None = None
+    inputItemIds: _Ids | None = None
     checks: list[Annotated[_StructuralCheck | _VisualCheck, Field(discriminator='kind')]]
+
+    @field_validator('checks')
+    @classmethod
+    def _unique_checks(cls, checks):
+        _unique_entries([check.id for check in checks])
+        return checks
 
 
 class _AcceptanceBinding(_AcceptanceFields):
-    itemId: str
-    nodeId: str
-    output: str
-    indexes: list[Annotated[int, Field(ge=0)]] | None = None
+    itemId: _AcceptanceId
+    nodeId: _AcceptanceId
+    output: _AcceptanceId
+    indexes: _Indexes | None = None
 
 
 class _Acceptance(_AcceptanceFields):
     schemaVersion: Literal[1]
-    revision: int = Field(ge=1)
-    sourceMessageIds: list[str]
-    items: list[_AcceptanceItem]
+    revision: _PositiveInteger
+    sourceMessageIds: _Ids = Field(min_length=1)
+    items: list[_AcceptanceItem] = Field(min_length=1)
     bindings: list[_AcceptanceBinding]
+
+    @field_validator('schemaVersion', mode='before')
+    @classmethod
+    def _schema_version_is_number(cls, value):
+        if isinstance(value, bool):
+            raise ValueError('Schema version must be a number.')
+        return value
+
+    @field_validator('items')
+    @classmethod
+    def _unique_items(cls, items):
+        _unique_entries([item.id for item in items])
+        return items
+
+    @field_validator('bindings')
+    @classmethod
+    def _unique_bindings(cls, bindings):
+        _unique_entries([(binding.itemId, binding.nodeId, binding.output) for binding in bindings])
+        return bindings
 
 
 class _GoalUpdateArgs(_AcceptanceFields):
@@ -95,10 +158,78 @@ _UNSENT_GOAL_UPDATES = {'DELIVERY_SCOPE_CHANGED', 'DELIVERY_NOT_READY', 'GOAL_NO
                         'RUN_CANCELLED', 'RUN_FINISHED', 'GOAL_AUTHORITY_REQUIRED', 'DELIVERY_REVIEW_ONLY',
                         'GOAL_REQUIREMENT_IMMUTABLE', 'INVALID_GOAL', 'INVALID_PLAN', 'INVALID_ACCEPTANCE',
                         'ACCEPTANCE_AUTHORITY_REQUIRED', 'ACCEPTANCE_REVISION_CONFLICT', 'RUN_NOT_FOUND'}
+_TOOL_VALIDATION_HINT = '参数格式不正确，请按工具字段重新组织。'
+_ACCEPTANCE_FIELD_REASONS = {
+    'schemaVersion': 'invalid_schema_version', 'revision': 'positive_integer_required',
+    'id': 'invalid_id', 'itemId': 'invalid_id', 'nodeId': 'invalid_id', 'output': 'invalid_id',
+    'description': 'nonempty_text_required', 'role': 'invalid_role', 'mediaType': 'invalid_media_type',
+    'expectedCount': 'positive_integer_required', 'production': 'invalid_production',
+    'kind': 'invalid_kind', 'rule': 'invalid_rule', 'scope': 'invalid_scope',
+}
 
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _local_acceptance_field_error(loc, error_type):
+    parts = list(loc)
+    code = None
+    if error_type in {'union_tag_not_found', 'union_tag_invalid'}:
+        parts.append('kind')
+    if error_type == 'extra_forbidden':
+        if parts[-2:] == ['structural', 'scope']:
+            code = 'unexpected_scope'
+        elif parts[-2:] == ['visual', 'rule']:
+            code = 'unexpected_rule'
+        else:
+            parts.pop()  # An unknown key can contain arbitrary content.
+            code = 'invalid_field'
+
+    field = parts[-1]
+    if code is None:
+        if error_type == 'duplicate_entry':
+            code = 'duplicate_entry'
+        elif error_type == 'too_short' and field in {'sourceMessageIds', 'items', 'indexes'}:
+            code = 'nonempty_array_required'
+        elif isinstance(field, int):
+            code = {'sourceMessageIds': 'invalid_id', 'inputItemIds': 'invalid_id',
+                    'indexes': 'nonnegative_integer_required'}.get(parts[-2], 'object_required')
+        else:
+            code = _ACCEPTANCE_FIELD_REASONS.get(field, 'object_required' if field == 'acceptance' else 'array_required')
+
+    path = 'acceptance'
+    for part in parts[1:]:
+        if isinstance(part, int):
+            path += f'[{part}]'
+        elif part not in {'structural', 'visual'}:
+            path += f'.{part}'
+    return acceptance_field_error(path, code)
+
+
+def _goal_validation_feedback(error: ValidationError) -> str:
+    issues = []
+    errors = error.errors(include_input=False, include_context=False, include_url=False)
+    code = 'INVALID_ACCEPTANCE'
+    for issue in errors:
+        if issue['loc'][:1] != ('acceptance',):
+            continue
+        field = _local_acceptance_field_error(issue['loc'], issue['type'])
+        if field:
+            issues.append(field)
+            if len(issues) == ACCEPTANCE_FIELD_ERROR_LIMIT:
+                break
+    if not issues:
+        # Only schema-owned top-level paths can leave the validator. An extra
+        # field name and arbitrary keys inside a malformed plan may be private.
+        location = errors[0]['loc']
+        path = location[0] if location and location[0] in GOAL_FIELD_HINTS else 'goal'
+        reason, message = GOAL_FIELD_HINTS.get(path, ('invalid_field', '请仅填写工具定义的目标字段。'))
+        issues = [{'path': path, 'code': reason, 'message': message}]
+        code = 'INVALID_PLAN' if path == 'plan' else 'INVALID_GOAL'
+    return _json({'problem': {'code': code, 'message': _TOOL_VALIDATION_HINT,
+                              'submission': 'not_sent', 'details': {'fieldErrors': issues}},
+                  'instruction': _DELIVERY_HINTS[code]})
 
 
 def _call(action, *, goal_update=False):
@@ -241,7 +372,8 @@ def build_team_tools(api, task_id: str, run_id: str, catalog,
         tools.append(verify_current_results)
     for item in tools:
         item.handle_tool_error = True
-        item.handle_validation_error = '参数格式不正确，请按工具字段重新组织。'
+        item.handle_validation_error = _TOOL_VALIDATION_HINT
+    update_task_goal.handle_validation_error = _goal_validation_feedback
     return tools
 
 

@@ -38,7 +38,7 @@ from .agent_resources import ResourceCatalog
 from .language import response_language_policy
 from .resource_tools import build_resource_tools
 from .prompt_tools import build_prompt_tools
-from .model_context import load_model_context
+from .model_context import CanvasContextBudgetError, ConversationContextError, load_model_context
 from .workspace_tools import build_workspace_tools
 from .team_tools import build_team_tools, observation_context, result_references
 
@@ -322,6 +322,22 @@ class AgentRuntime:
                 return 200, self.execute(payload)
             except RunInterrupted as exc:
                 return 200, {'status': 'interrupted', 'message': str(exc)}
+            except (CanvasContextBudgetError, ConversationContextError) as exc:
+                message = ('The conversation exceeded the model’s context window. This turn did not finish and saved work is preserved.'
+                           if run.get('locale') == 'en' else '对话超出模型上下文窗口，本轮未完成。已保存的进度和结果仍然保留。')
+                task_id = run.get('taskId') or payload.get('task', {}).get('id')
+                with request_context(current_request_id() or run['id'], task_id, run['id']):
+                    event('run.context_exhausted', 'Conversation context recovery exhausted', level='warning',
+                          operation=run.get('operation', ''))
+                if task_id:
+                    self._emit_conversation_event(task_id, run['id'], {'type': 'status', 'text': message})
+                # This is the local conversation outcome. Child execution results
+                # and any unresolved submissions remain authoritative in the API.
+                failure = {'schemaVersion': 1, 'code': 'CONVERSATION_CONTEXT_EXCEEDED',
+                           'category': 'input' if isinstance(exc, CanvasContextBudgetError) else 'provider',
+                           'phase': 'execution', 'submission': 'local',
+                           'recovery': 'diagnose', 'message': message}
+                return 200, {'status': 'failed', 'message': message, 'failure': failure}
             except (ModelOutputError, GraphRecursionError) as exc:
                 message = ('本轮达到工作流步骤保护上限，尚未完成；已有修改和工具结果已保留，请检查当前进度后继续。'
                            if isinstance(exc, GraphRecursionError) else str(exc))
@@ -450,7 +466,7 @@ class AgentRuntime:
             self.api, task_id, run_id,
             lambda item: self._emit_conversation_event(task_id, run_id, item),
             lambda: self._ensure_running(run_id),
-            image_model_id=getattr(getattr(getattr(self, 'executor', None), 'image_model', None), 'model', None),
+            image_model_id=getattr(getattr(self, 'executor', None), 'image_model', None),
         )
         tools += build_prompt_tools(self.api,
             lambda item: self._emit_conversation_event(task_id, run_id, item),
@@ -602,7 +618,7 @@ class AgentRuntime:
 
     def _emit_conversation_event(self, task_id: str, run_id: str, item: dict):
         payload = {'id': str(uuid.uuid4()), 'type': item['type']}
-        for field in ('text', 'toolName', 'toolCallId', 'relatedRunId', 'commandId', 'nodeIds', 'problem', 'resolvesToolCallIds', 'resolutionScope', 'readAssets', 'summaryEvidence'):
+        for field in ('text', 'toolName', 'toolCallId', 'relatedRunId', 'commandId', 'nodeIds', 'problem', 'resolvesToolCallIds', 'resolvesToolCalls', 'resolutionScope', 'readAssets', 'summaryEvidence'):
             if field in item:
                 payload[field] = item[field]
         try:

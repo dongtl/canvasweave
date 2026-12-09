@@ -1,5 +1,6 @@
 import {t as tr,getLocale,localizedRecord,translateSystemText} from './i18n.ts';
 import type { ActivityDetail, ConversationEvent, Message, Run } from "./generated/contracts";
+import {hasSavedOutputs,unfinishedTaskImpact} from './recovery-presentation.ts';
 
 const taskSummaryEvent = "delivery.task_summary";
 
@@ -28,14 +29,14 @@ export function findTaskSummaryMessage(
 }
 
 export function taskRecordFacts(activity: ActivityDetail): string[] {
-    const saved = activity.outputs.filter(output => !output.missing).length;
+    const saved = activity.outputs.filter(output => !output.missing && (output.kind === 'file' || activity.outputCount > 0)).length;
     const facts: string[] = [];
     if (saved)
         facts.push(saved === 1 ? tr("已保存一项成果，可在任务详情中查看。") : tr("已保存 {count} 项成果，可在任务详情中查看。", { count: saved }));
     if (activity.outputs.some(output => output.missing))
         facts.push(tr("部分成果文件已无法打开。"));
     if (activity.currentInputsChanged)
-        facts.push(tr("当前画布输入已变化，这里显示的是先前保存的结果。"));
+        facts.push(tr(hasSavedOutputs(activity) ? "当前画布输入已变化，这里显示的是先前保存的结果。" : "当前画布输入已变化，需按最新输入核对计划与要求。"));
     if (activity.unresolvedSubmission || activity.status === "needs_verification")
         facts.push(tr("有一次请求的结果尚未核实。"));
     else if (activity.status === "interrupted")
@@ -47,9 +48,11 @@ export function taskRecordFacts(activity: ActivityDetail): string[] {
     else if (activity.pendingIssueCount > 0)
         facts.push(tr("任务详情中有需要你处理的事项。"));
 
+    if (activity.outputCount === 0 && ["needs_plan", "not_checked", "needs_adjustment", "failed"].includes(activity.status) && !activity.unresolvedSubmission)
+        facts.push(tr(unfinishedTaskImpact(activity)));
     if (activity.issues.some(issue => issue.state === "open" && !issue.needsUserAction && issue.code === "REFERENCE_COVERAGE_SOURCES_REQUIRED"))
         facts.push(tr("参考资料的检查记录还不完整，无需重新上传已保存的资料。"));
-    else if (activity.status === "not_checked" || (activity.status === "needs_plan" && activity.delivery))
+    else if (activity.outputCount > 0 && (activity.status === "not_checked" || (activity.status === "needs_plan" && activity.delivery)))
         facts.push(tr("已有结果的检查记录还不完整。"));
     return facts;
 }
@@ -145,11 +148,17 @@ export function conversationProgress(events: ConversationEvent[], messages: Mess
                 Object.assign(tool, result);
             else
                 group.tools.push({ id: event.id, name: event.toolName ?? tr("\u5DE5\u5177"), ...result });
-            if (event.type === "tool.completed" && event.toolName === "run_nodes")
-                for (const previous of group.tools) {
-                    if (previous.toolCallId && event.resolvesToolCallIds?.includes(previous.toolCallId) && previous.problem?.submission === "not_sent" && previous.problem.scope === event.resolutionScope)
-                        previous.status = "resolved";
+            if (event.type === "tool.completed" && (event.toolName === "run_nodes" ||
+                Boolean(event.commandId) && ["patch_workflow", "bind_input", "connect_ports"].includes(event.toolName ?? ""))) {
+                const resolved = [...(event.resolvesToolCallIds ?? []).map(toolCallId => ({runId: event.runId, toolCallId})),
+                    ...(event.resolvesToolCalls ?? [])];
+                for (const reference of resolved) {
+                    const origin = groups.get(reference.runId);
+                    for (const previous of origin?.tools ?? [])
+                        if (previous.name === event.toolName && previous.toolCallId === reference.toolCallId && previous.problem?.submission === "not_sent" && previous.problem.scope === event.resolutionScope)
+                            previous.status = "resolved";
                 }
+            }
         }
     }
     for (const group of groups.values()) {

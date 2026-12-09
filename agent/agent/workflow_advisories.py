@@ -1,6 +1,8 @@
 """Non-blocking workflow guidance; valid graphs remain freely composable."""
 from __future__ import annotations
 
+from .node_definitions import get_definition
+
 
 def image_workflow_advisories(graph: dict, selected_ids: list[str]) -> list[dict]:
     nodes = {node['id']: node for node in graph.get('nodes', [])}
@@ -23,7 +25,9 @@ def image_workflow_advisories(graph: dict, selected_ids: list[str]) -> list[dict
         if references and references.get('type') == 'collection':
             has_references = any(item['type'] == 'ref' or not isinstance(item['content'], list) or item['content']
                                  for item in references['content'])
-        if (node['type'] == 'image.generate' and data.get('config', {}).get('preserveReference', True)
+        definition = get_definition(node['type'], node.get('definitionVersion', 1))
+        config = {**definition['defaults']['config'], **(data.get('config') or {})}
+        if (node['type'] == 'image.generate' and config.get('preserveReference', False)
                 and not has_references):
             warnings.append({'nodeId': node_id, 'field': 'references', 'code': 'PRESERVE_WITHOUT_REFERENCE',
                 'message': '已要求参考原图但没有绑定图片，执行将被阻止。请实际看图并按作品选择原图；'

@@ -9,6 +9,7 @@ import {projectGoal,successfulFinalReply} from './conversation-state.js';
 import {nodeResultIsStale,semanticAncestors} from './workflow-staleness.js';
 import {canonical} from './canvas-updates.js';
 import {isExecutionFailure} from './execution-failure.js';
+import {graphEditTools} from './graph-edit-evidence.js';
 
 export interface ActivityClosure {closedAt:string;goal:Goal;graph:Workflow;delivery?:DeliveryReport;projectedPlan?:Goal['plan']}
 export interface ActivityData {task:Task;goals:Goal[];currentGoalId?:string;runs:Run[];records:NodeRun[];assets:Asset[];events:ConversationEvent[];workspaceEvents:TaskEvent[];reports:Record<string,DeliveryReport>;closures?:Record<string,ActivityClosure>;captured?:Map<string,Workflow>}
@@ -44,11 +45,13 @@ export function projectToolIssues(events:ConversationEvent[],runs:Run[]):Activit
     if(!previous||e.problem)failures.set(key,e);
   }
   return [...failures].map(([id,e])=>{
-    const resolution=e.problem?.submission==='not_sent'&&relevant.find(next=>next.type==='tool.completed'&&next.toolName==='run_nodes'&&next.runId===e.runId&&next.sequence>e.sequence&&e.toolCallId&&next.resolutionScope===e.problem?.scope&&next.resolvesToolCallIds?.includes(e.toolCallId));
+    const resolution=e.problem?.submission==='not_sent'&&relevant.find(next=>next.type==='tool.completed'&&next.toolName===e.toolName&&
+      (next.toolName==='run_nodes'||graphEditTools.has(String(next.toolName))&&!!next.commandId)&&next.sequence>e.sequence&&e.toolCallId&&next.resolutionScope===e.problem?.scope&&
+      (next.runId===e.runId&&next.resolvesToolCallIds?.includes(e.toolCallId)||next.resolvesToolCalls?.some(ref=>ref.runId===e.runId&&ref.toolCallId===e.toolCallId)));
     const known=!!e.problem&&e.problem.code!=='TOOL_FAILED';
     return {id,code:e.problem?.code??'HISTORICAL_REASON_MISSING',message:redactDiagnostic(e.problem?.message??'该历史工具记录未保存具体失败原因，无法确认当时的处理经过。'),
-      state:resolution?'resolved':known?'open':'unconfirmed',submission:e.problem?.submission??'unknown',phase:e.problem?.submission==='not_sent'?'preflight':'execution',runId:e.runId,toolCallId:e.toolCallId,createdAt:e.createdAt,
-      ...(resolution?{resolution:'后续同范围的提交已通过执行前校验，原记录保留。'}:{}),
+      state:resolution?'resolved':known?'open':'unconfirmed',submission:e.problem?.submission??'unknown',phase:e.problem?.submission==='not_sent'?'preflight':'execution',runId:e.runId,toolCallId:e.toolCallId,toolName:e.toolName,createdAt:e.createdAt,
+      ...(resolution?{resolution:graphEditTools.has(String(e.toolName))?'同一工具对相同节点与字段的后续修改已保存，尚未代表执行成功，原记录保留。':'后续同范围的提交已通过执行前校验，原记录保留。'}:{}),
       ...(e.problem?.details?{details:e.problem.details}:{}),needsUserAction:false};
   });
 }

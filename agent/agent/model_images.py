@@ -1,4 +1,4 @@
-"""One-shot image protocols. Original reference bytes are never substituted."""
+"""One-shot image protocols with explicit, traceable reference preparation."""
 from __future__ import annotations
 
 import base64
@@ -15,6 +15,7 @@ from PIL import Image
 from .image_model import (ImageModel, ImageRequestRejected, UnknownSubmission, _rejection, build_image_prompt,
                           decode_image_response, validate_size)
 from .models import ModelConfigurationError
+from .image_inputs import prepare_reference_image
 
 
 def _safe_id(value, secret=''):
@@ -37,11 +38,18 @@ class ProviderImageModel:
         self.model = profile['model']
         self._credential, self._transport, self.operation = credential, transport, operation
         self.last_receipt = None
+        self.last_reference_preparations = []
 
     def constraints(self):
         return {**deepcopy(self.profile.get('capabilities', {})), 'verified': False,
                 'allowCustomSize': False, 'adapterOutputsPerRequest': 1,
                 'source': self.profile.get('capabilitySource', 'administrator')}
+
+    def prepare_references(self, references):
+        caps = self.profile.get('capabilities', {})
+        return [prepare_reference_image(raw,
+            max_bytes=caps.get('maxImageBytes', 25 * 1024 * 1024),
+            max_pixels=caps.get('maxPixels', 30_000_000)) for raw in references]
 
     def validate(self, prompt, references, size):
         caps = self.profile.get('capabilities', {})
@@ -74,13 +82,8 @@ class ProviderImageModel:
             validate_size(size, self.model if self.profile['apiFlavor'] == 'ark_images' else None)
         if self.profile['apiFlavor'] == 'openai_images' and size not in ('auto', None) and 'x' not in size:
             raise ValueError('OpenAI image size must be a supported width x height, not an Ark size tier')
-        for raw in ([] if type(references) is int else references):
-            _image(raw)
-            if len(raw) > caps.get('maxImageBytes', 25 * 1024 * 1024):
-                raise ValueError('Reference image exceeds the selected model input limit')
-            with Image.open(io.BytesIO(raw)) as image:
-                if image.width*image.height > caps.get('maxPixels',30_000_000):
-                    raise ValueError('Reference image exceeds the selected pixel limit')
+        if type(references) is not int:
+            self.prepare_references(references)
         return size
 
     @staticmethod
@@ -100,7 +103,10 @@ class ProviderImageModel:
 
     def generate(self, prompt, references, *, size=None, preserve_reference=True, background_only=True):
         self.last_receipt = None
-        size = self.validate(prompt, references, size)
+        self.last_reference_preparations = []
+        size = self.validate(prompt, len(references), size)
+        self.last_reference_preparations = self.prepare_references(references)
+        references = [item.raw for item in self.last_reference_preparations]
         flavor = self.profile['apiFlavor']
         if flavor not in {'ark_images', 'openai_images', 'gemini_generate_content', 'gemini_interactions'}:
             raise ModelConfigurationError('This image API form has not been adapted', code='MODEL_CAPABILITY_UNAVAILABLE')

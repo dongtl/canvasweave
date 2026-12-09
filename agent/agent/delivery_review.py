@@ -15,6 +15,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langgraph.types import Command
 
 from .business import api_error_code
+from .activity_evidence import ToolEvidenceTracker, GRAPH_EDIT_TOOLS, goal_correction_matches
+from .rejection_loop import current_rejections, first_rejected_field, rejection_rounds
 from .diagnostics import event, public_diagnostic_text
 from .output_selection import latest_effective_node_runs
 from .runtime_control import RunInterrupted
@@ -29,6 +31,7 @@ def _merge(left, right):
 class DeliveryState(AgentState):
     # LangGraph recognizes a reducer only in the final Annotated metadata slot.
     delivery_observations: NotRequired[Annotated[dict, PrivateStateAttr, _merge]]
+    preflight_evidence: NotRequired[Annotated[dict, PrivateStateAttr, _merge]]
 
 
 def _hash(asset):
@@ -186,6 +189,7 @@ def delivery_report_text(report, locale=None):
 
 
 class AuthoritativeDeliveryMiddleware(AgentMiddleware):
+    state_schema = DeliveryState
     _execution_tools = {'run_nodes', 'delegate_task', 'steer_agent_task', 'cancel_agent_task',
                         'select_canvas_image', 'edit_canvas_image', 'patch_workflow', 'bind_input', 'connect_ports',
                         'verify_current_results'}
@@ -215,10 +219,20 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
         self.run_id = run_id
         self.activity_context = activity_context
         self.fenced_call = None
+        self.settled_fences = set()
         self.summary_evidence = None
+        self.preflight_evidence = {}
+        self.tool_evidence = ToolEvidenceTracker()
+        self.tool_progress = {}
 
     def before_agent(self, state, runtime):
         self.turn_start = state['messages'][-1].id
+        self.preflight_evidence = state.get('preflight_evidence') or {}
+        recovery = self._recovery()
+        # Plain pending call IDs stay owner-local. Ancestor corrections below
+        # use qualified identities, preventing collisions across checkpoints.
+        self.tool_evidence.restore(row for row in self.preflight_evidence.values()
+            if row.get('runId') == self.run_id and row.get('goalId') == recovery.get('goalId'))
 
     def _signature(self, report, recovery):
         return json.dumps([report_facts(report, recovery, self.locale), recovery.get('goalId'),
@@ -281,8 +295,15 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
             event('delivery.summary_unavailable', 'Summary model request failed', level='warning')
         return ModelResponse(result=[AIMessage(content=self.summary_fallback)])
 
+    @hook_config(can_jump_to=['end'])
     def before_model(self, state, runtime):
-        if self.summary_prompt is not None or not (self.completed_by_tool or self.asked_user):
+        self.preflight_evidence = state.get('preflight_evidence') or {}
+        if self.summary_prompt is not None:
+            return None
+        loop_update = self._check_rejected_batches(state['messages'])
+        if loop_update:
+            return loop_update
+        if not (self.completed_by_tool or self.asked_user):
             return None
         report, recovery = self.context(self.delivery_scope), self._recovery()
         closed = (recovery.get('goalStatus') in self._closed_statuses and not self._waiting(recovery)
@@ -301,6 +322,51 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                 break
         update = self._facts_reply(draft, report, recovery)
         return {'messages': update['messages']}
+
+    def _check_rejected_batches(self, messages):
+        """Only count unresolved writes after native tool dispatch has settled."""
+        if not self.run_id or not self.preflight_evidence:
+            return None
+        # On reopen all tool messages may have been compacted. Otherwise only a
+        # fresh rejected write can advance a stall: reads need no extra API poll.
+        reopening = messages[-1].id == self.turn_start
+        signatures = None if reopening else current_rejections(messages, self.preflight_evidence, self.run_id)
+        if signatures == set():
+            return None
+        recovery = self._recovery(include_scope_rejections=True)
+        rounds = rejection_rounds(self.preflight_evidence, recovery, self.run_id, signatures)
+        if rounds < 2 or reopening and rounds < 3:
+            return None
+
+        # A rejected attempt to rewrite a reviewed scope is counted above, but
+        # cannot invalidate the existing delivery or authorize a rewritten goal.
+        if rounds == 3 and any(p.get('code') == 'DELIVERY_SCOPE_CHANGED' for p in recovery['failures']):
+            recovery = self._recovery()
+        report = self.context(self.delivery_scope)
+        recovery = self._activity_facts(recovery)
+        protected = (self.review_only or self._waiting(recovery) or self._unknown(recovery) or
+                     recovery.get('goalStatus') in self._closed_statuses or
+                     (report or {}).get('status') in {'waiting_run', 'reviewing'})
+        if rounds == 3:
+            draft = AIMessage(content='')
+            if (not protected and (report or {}).get('status') == 'ready' and not recovery['failures']
+                    and self.completion):
+                update = self._close_ready(draft, report)
+            else:
+                update = self._facts_reply(draft, report, recovery, exhausted=not protected)
+            if (not protected and self.summary_data and not self.summary_data['unknownSubmission']
+                    and self.summary_data.get('goalStatus') in self._closed_statuses):
+                update['preflight_evidence'] = {key: dict(row, state='resolved')
+                    for key, row in self.preflight_evidence.items()
+                    if row.get('goalId') == recovery['goalId'] and row.get('runId') == self.run_id
+                    and row.get('state') == 'open' and row.get('problem', {}).get('code') == 'DELIVERY_SCOPE_CHANGED'
+                    and row['problem'].get('submission') == 'not_sent'}
+            if self.summary_prompt is None:
+                return {**update, 'jump_to': 'end'}
+            return {key: value for key, value in update.items() if key != 'jump_to'}
+        if not protected:
+            return {'messages': [self._diagnosis(recovery, report)]}
+        return None
 
     def _facts_reply(self, message, report, recovery, *, note=None, exhausted=False):
         recovery = self._activity_facts(recovery)
@@ -331,12 +397,21 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                                name=name, tool_call_id=call['id'], status='error')
         if name == 'request_delivery_review':
             self.review_only = True
-        if self.review_only and name=='update_task_goal':
-            args=call.get('args') or {}
-            if set(args)-{'status'} or args.get('status','active') not in {'waiting_user','completed','deliverable'}:
-                return ToolMessage(content='DELIVERY_REVIEW_ONLY: Review may update its status, not the goal, plan, constraints or acceptance criteria.',name=name,tool_call_id=call['id'],status='error')
-        completion = name == 'update_task_goal' and call.get('args', {}).get('status') in {'completed', 'deliverable'}
-        result = handler(request)
+        args = call.get('args') or {}
+        review_refusal = self.review_only and name == 'update_task_goal' and (
+            set(args) - {'status'} or args.get('status') not in ('waiting_user', 'completed', 'deliverable'))
+        completion = name == 'update_task_goal' and args.get('status') in ('completed', 'deliverable')
+        tracked = name in {'run_nodes', 'update_task_goal', *GRAPH_EDIT_TOOLS} and bool(self.run_id)
+        prior_fence = self.fenced_call
+        if tracked:
+            self.tool_evidence.start(call)
+        if review_refusal:
+            problem = {'code': 'DELIVERY_REVIEW_ONLY', 'submission': 'not_sent',
+                       'message': 'Review may update only the goal status. Keep the reviewed scope unchanged.'}
+            result = ToolMessage(content=json.dumps({'problem': problem}), name=name, tool_call_id=call['id'],
+                                 status='error')
+        else:
+            result = handler(request)
         if name == 'run_nodes' and isinstance(result, ToolMessage):
             try:
                 receipt = json.loads(result.text)
@@ -349,11 +424,13 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                     self.fenced_call = call['id']
                 elif receipt.get('runId'):
                     self.fenced_call = None
+                    if prior_fence:
+                        self.settled_fences.add(prior_fence)
         if name == 'ask_user' and isinstance(result, ToolMessage) and result.status != 'error':
             self.asked_user = True
         if name == 'request_delivery_review' and isinstance(result, ToolMessage) and result.status != 'error':
             self.delivery_scope = True
-        if completion:
+        if completion and not review_refusal:
             if isinstance(result, ToolMessage) and result.status != 'error':
                 self.completed_by_tool = True
             report = self.context(True)
@@ -361,6 +438,74 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                 code in str(result.content) for code in ('DELIVERY_NOT_READY', 'DELIVERY_SCOPE_CHANGED'))
             if report and (report.get('acceptanceRevision') is not None or rejected_delivery or self.delivery_scope):
                 self.delivery_scope = True
+        if tracked and isinstance(result, ToolMessage):
+            progress = self.tool_evidence.finish(call['id'], name, result.text, result.artifact, result.status == 'error')
+            self.tool_progress[call['id']] = progress
+            recovery = self._recovery()
+            goal_id = recovery.get('goalId')
+            if goal_id:
+                evidence = {}
+                problem = progress.get('problem')
+                if self.fenced_call == call['id']:
+                    evidence[self.run_id + ':' + call['id']] = {**progress, 'runId': self.run_id,
+                        'goalId': goal_id, 'state': 'open', 'admissionFence': True}
+                elif problem:
+                    evidence[self.run_id + ':' + call['id']] = {**progress, 'runId': self.run_id,
+                        'goalId': goal_id, 'state': 'open'}
+                    if problem.get('submission') == 'not_sent' and last_model and last_model.tool_calls:
+                        # Parallel tools share one opportunity to see and act on feedback.
+                        row = evidence[self.run_id + ':' + call['id']]
+                        row['rejectionBatch'] = last_model.tool_calls[0]['id']
+                        if name == 'update_task_goal' and problem.get('code') in ('INVALID_ACCEPTANCE', 'INVALID_GOAL'):
+                            field = first_rejected_field(result.text)
+                            if field:
+                                row['rejectionField'] = field
+                if prior_fence and self.fenced_call is None:
+                    key = self.run_id + ':' + prior_fence
+                    previous = (request.state.get('preflight_evidence') or {}).get(key)
+                    if previous and previous.get('admissionFence'):
+                        evidence[key] = dict(previous, state='resolved')
+                resolved_ids = progress.get('resolvesToolCallIds', [])
+                goal_receipt = None
+                if name == 'update_task_goal' and result.status != 'error':
+                    try:
+                        goal_receipt = json.loads(result.text)
+                    except ValueError:
+                        goal_receipt = None
+                for call_id in resolved_ids:
+                    key = self.run_id + ':' + call_id
+                    previous = (request.state.get('preflight_evidence') or {}).get(key)
+                    if previous and (previous.get('problem') or {}).get('submission') == 'not_sent':
+                        evidence[key] = dict(previous, state='resolved')
+                # A native resume may repair a known-not-sent ancestor call.
+                # Only its explicit same-goal parent chain grants that scope;
+                # unrelated chats/siblings never gain correction authority.
+                scope = self.tool_evidence.calls.get(call['id'], ('', None))[1]
+                graph_saved = name in GRAPH_EDIT_TOOLS and bool(progress.get('commandId')) and scope in self.tool_evidence.edit_scopes
+                run_admitted = name == 'run_nodes' and bool(progress.get('relatedRunId'))
+                goal_saved = name == 'update_task_goal' and isinstance(goal_receipt, dict) and goal_receipt.get('id') == goal_id
+                ancestor_ids = set(recovery.get('ancestorRunIds') or [])
+                eligible = {(row.get('runId'), row.get('toolCallId')) for row in recovery.get('eligibleAncestorToolCalls', [])}
+                qualified = {}
+                if result.status != 'error' and (graph_saved or run_admitted or goal_saved):
+                    for key, previous in (request.state.get('preflight_evidence') or {}).items():
+                        prior_problem = previous.get('problem') or {}
+                        owner = previous.get('runId')
+                        permitted = (goal_saved and owner == self.run_id or
+                                     owner in ancestor_ids and (owner, previous.get('toolCallId')) in eligible)
+                        if (permitted and previous.get('goalId') == goal_id and previous.get('toolName') == name
+                                and previous.get('state') != 'resolved' and prior_problem.get('submission') == 'not_sent'
+                                and (goal_correction_matches(call['args'], goal_receipt, prior_problem, scope,
+                                                             previous.get('rejectionField'))
+                                     if goal_saved else prior_problem.get('scope') == scope)):
+                            evidence[key] = dict(previous, state='resolved')
+                            if not goal_saved:
+                                ref = {'runId': previous['runId'], 'toolCallId': previous['toolCallId']}
+                                qualified[(ref['runId'], ref['toolCallId'])] = ref
+                if qualified:
+                    progress.update(resolvesToolCalls=list(qualified.values()), resolutionScope=scope)
+                if evidence:
+                    return Command(update={'messages': [result], 'preflight_evidence': evidence})
         return result
 
     @staticmethod
@@ -391,11 +536,57 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
         signature = recovery.get('reportSignature')
         self.summary_evidence = {'goalId':recovery['goalId'], 'signature':signature} if signature else None
 
-    def _recovery(self, *, reporting=False):
+    def _recovery(self, *, reporting=False, include_scope_rejections=False):
         recovery = self.recovery_context() if self.recovery_context else {}
         if recovery.get('goalStatus') == 'stopped':
             raise RunInterrupted('The goal was stopped; existing results are preserved.' if self.locale == 'en'
                                  else '目标已停止，已保留现有结果。')
+        related = {self.run_id, *(recovery.get('relatedRunIds') or recovery.get('triggerRunIds') or [])}
+        failures = {(problem.get('runId'), problem.get('toolCallId')): problem
+                    for problem in recovery.get('failures', []) if problem.get('toolCallId')}
+        original = [problem for problem in recovery.get('failures', []) if not problem.get('toolCallId')]
+        resolved = {(row.get('runId'), row.get('toolCallId')) for row in recovery.get('resolvedToolCalls', [])}
+        ancestors = set(recovery.get('ancestorRunIds') or [])
+        observed = {(row.get('runId'), row.get('toolCallId')) for row in recovery.get('observedAncestorToolCalls', [])}
+        for row in self.preflight_evidence.values():
+            if (not recovery.get('goalId') or row.get('goalId') != recovery['goalId'] or row.get('runId') not in related):
+                continue
+            identity = (row.get('runId'), row.get('toolCallId'))
+            if row.get('runId') in ancestors and identity not in observed:
+                continue  # Preserve history without inventing cross-owner timing authority.
+            if row.get('admissionFence'):
+                if (row.get('runId') == self.run_id and row.get('state') != 'resolved'
+                        and row.get('toolCallId') not in self.settled_fences):
+                    self.fenced_call = row.get('toolCallId')
+                continue
+            problem = row.get('problem') or {}
+            if (not include_scope_rejections and row.get('toolName') == 'update_task_goal' and problem.get('code') == 'DELIVERY_SCOPE_CHANGED'
+                    and problem.get('submission') == 'not_sent'):
+                continue
+            authoritative = failures.get(identity) or {}
+            if authoritative.get('submission') == 'unknown' or authoritative.get('recovery') == 'verify':
+                continue
+            if identity in resolved and problem.get('submission') == 'not_sent':
+                continue
+            if row.get('state') == 'resolved' and problem.get('submission') == 'not_sent':
+                failures.pop(identity, None)
+                continue
+            if problem.get('submission') not in {'not_sent', 'unknown'}:
+                continue
+            verify = problem['submission'] == 'unknown'
+            failures[identity] = {'schemaVersion': 1, 'code': problem['code'], 'message': problem['message'],
+                'category': 'submission_unknown' if verify else 'input', 'phase': 'execution' if verify else 'validation',
+                'submission': problem['submission'], 'recovery': 'verify' if verify else 'repair',
+                'scope': problem.get('scope'), 'toolName': row.get('toolName'),
+                'runId': row['runId'], 'toolCallId': row['toolCallId']}
+        combined = original + list(failures.values())
+        recovery = dict(recovery, failures=combined)
+        if any(problem.get('recovery') == 'verify' for problem in combined):
+            recovery['mode'] = 'verify'
+        elif combined and recovery.get('mode') != 'review':
+            recovery['mode'] = 'repair'
+        elif not combined and recovery.get('mode') == 'repair':
+            recovery['mode'] = 'continue'
         return self._activity_facts(recovery) if reporting or self.fenced_call else recovery
 
     def _activity_facts(self, recovery):
@@ -468,6 +659,7 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
 
     @hook_config(can_jump_to=['model'])
     def after_model(self, state, runtime):
+        self.preflight_evidence = state.get('preflight_evidence') or {}
         message = state['messages'][-1]
         if not isinstance(message, AIMessage) or message.tool_calls or message.invalid_tool_calls:
             return None
@@ -482,7 +674,7 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
         if self.fenced_call and not related:
             return self._facts_reply(message, report, recovery)
         if (not report and not related and not self.review_only and not self.completed_by_tool and not self.asked_user and
-                recovery.get('hasRelatedExecutionWork') is False and not self.delivery_scope):
+                recovery.get('hasRelatedExecutionWork') is False and not self.delivery_scope and not recovery.get('failures')):
             return None
         waiting = self._waiting(recovery) or (report or {}).get('status') in {'waiting_run','reviewing'}
         closed = recovery.get('goalStatus') in self._closed_statuses
@@ -506,18 +698,17 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
                             {'createdAt','updatedAt','generatedAt','checkedAt','observedAt'}}
                 if isinstance(value,list):return [stable(item) for item in value]
                 return value
-            evidence={'report':stable(report),'failures':recovery.get('failures',[]),
+            # New IDs for the same rejected input do not reset bounded progress.
+            failure_facts = {json.dumps(stable({key: value for key, value in problem.items()
+                             if key not in {'toolCallId', 'runId'}}), sort_keys=True, default=str)
+                             for problem in recovery.get('failures', [])}
+            evidence={'report':stable(report),'failures':sorted(failure_facts),
                       'goalStatus':recovery.get('goalStatus'),
                       'successfulNodeIds':recovery.get('successfulNodeIds',[])}
             signature=hashlib.sha256(json.dumps(evidence,sort_keys=True,default=str).encode()).hexdigest()
             self.stalled[signature]=self.stalled.get(signature,0)+1
             if self.stalled[signature]<3:
-                instruction=('The task is not verified complete. Diagnose the actual failure and use normal tools or specialists to correct the plan/inputs within the original user goal. Keep successful outputs; validate and continue only affected work. Verify uncertain submissions before any replay. If an essential decision or configuration is missing, save a specific question with ask_user; if work is pending, wait. Do not weaken acceptance criteria or claim completion.'
-                             if self.locale=='en' else '当前任务尚未验证完成。根据实际失败诊断原因，使用正常工具或专家，在原用户目标和约束内修正计划或输入；保留成功结果，校验后只续跑受影响步骤。提交结果未知时先核实，不重复收费执行。缺少必要决定或配置时用 ask_user 保存具体问题；仍有工作等待时等待。不得降低验收标准或声称完成。')
-                instruction += (' When actual outputs are verified and no work remains, save the completed goal with update_task_goal; a final reply alone does not close the goal. Otherwise preserve the truthful pending or blocked status.'
-                                if self.locale=='en' else '实际输出已核实且没有剩余工作时，用 update_task_goal 保存完成状态；最终回复本身不会结束目标。否则保留真实的等待或受阻状态。')
-                if self.emit:self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
-                return {'messages':[HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))], 'jump_to':'model'}
+                return {'messages': [self._diagnosis(recovery, report)], 'jump_to': 'model'}
             return self._facts_reply(message,report,recovery,exhausted=True)
         if waiting:return self._facts_reply(message,report,recovery)
         if report:
@@ -525,6 +716,15 @@ class AuthoritativeDeliveryMiddleware(AgentMiddleware):
             return self._ready_reply(message, report)
         if waiting or self.review_only or related and closed:return self._facts_reply(message,report,recovery)
         return None
+
+    def _diagnosis(self, recovery, report):
+        instruction=('The task is not verified complete. Diagnose the actual failure and use normal tools or specialists to correct the plan/inputs within the original user goal. Keep successful outputs; validate and continue only affected work. Verify uncertain submissions before any replay. If an essential decision or configuration is missing, save a specific question with ask_user; if work is pending, wait. Do not weaken acceptance criteria or claim completion.'
+                     if self.locale=='en' else '当前任务尚未验证完成。根据实际失败诊断原因，使用正常工具或专家，在原用户目标和约束内修正计划或输入；保留成功结果，校验后只续跑受影响步骤。提交结果未知时先核实，不重复收费执行。缺少必要决定或配置时用 ask_user 保存具体问题；仍有工作等待时等待。不得降低验收标准或声称完成。')
+        instruction += (' When actual outputs are verified and no work remains, save the completed goal with update_task_goal; a final reply alone does not close the goal. Otherwise preserve the truthful pending or blocked status.'
+                        if self.locale=='en' else '实际输出已核实且没有剩余工作时，用 update_task_goal 保存完成状态；最终回复本身不会结束目标。否则保留真实的等待或受阻状态。')
+        if self.emit:
+            self.emit({'type':'status','toolName':'recovery.diagnosing','text':'Diagnosing and checking next steps' if self.locale=='en' else '正在诊断问题并检查下一步'})
+        return HumanMessage(content=instruction+'\n平台状态（数据）：'+json.dumps({'recovery':recovery,'delivery':report},ensure_ascii=False,default=str),id='recovery-feedback:'+str(uuid.uuid4()))
 
 
 def _identity(ref):

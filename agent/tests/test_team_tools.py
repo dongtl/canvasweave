@@ -27,6 +27,124 @@ class Catalog:
 
 
 class TeamToolTests(unittest.TestCase):
+    def test_local_goal_argument_diagnostics_use_fixed_paths_and_hide_unknown_keys(self):
+        api = Mock()
+        update = next(t for t in build_team_tools(api, 'task', 'chat', Catalog(), lambda _: None, lambda: None)
+                      if t.name == 'update_task_goal')
+        secret = 'synthetic-private-value'
+        for args, path, code in [
+            ({'plan': secret}, 'plan', 'INVALID_PLAN'), ({'plan': [secret]}, 'plan', 'INVALID_PLAN'),
+            ({'status': secret}, 'status', 'INVALID_GOAL'), ({'requirement': [secret]}, 'requirement', 'INVALID_GOAL'),
+            ({'constraints': [42]}, 'constraints', 'INVALID_GOAL'),
+            ({'continued_from_goal_id': {}}, 'continued_from_goal_id', 'INVALID_GOAL'),
+            ({secret: secret}, 'goal', 'INVALID_GOAL')
+        ]:
+            with self.subTest(path=path):
+                feedback = update.invoke(args)
+                self.assertTrue(feedback.startswith('{'), 'Local schema rejection must carry a known receipt')
+                problem = json.loads(feedback)['problem']
+                self.assertEqual((problem['code'], problem['submission']), (code, 'not_sent'))
+                self.assertEqual(problem['details']['fieldErrors'][0]['path'], path)
+                self.assertNotIn(secret, feedback)
+        api.update_goal.assert_not_called()
+
+    def test_acceptance_schema_rejects_mime_and_other_malformed_supported_fields(self):
+        api = Mock()
+        api.update_goal.side_effect = lambda task, payload: payload
+        tools = {item.name: item for item in build_team_tools(api, 'task', 'chat', Catalog(), lambda _: None, lambda: None)}
+        update = tools['update_task_goal']
+        item = {'id': 'leaf', 'description': 'Leaf', 'role': 'final', 'mediaType': 'image',
+                'expectedCount': 1, 'production': 'independent', 'checks': []}
+        binding = {'itemId': 'leaf', 'nodeId': 'node', 'output': 'images'}
+        acceptance = {'schemaVersion': 1, 'revision': 1, 'sourceMessageIds': ['m1'], 'items': [item], 'bindings': [binding]}
+        private = 'synthetic-private-value-89'
+        for candidate, path, code in [
+            ({**acceptance, 'items': [{**item, 'mediaType': f'image/{private}'}]},
+             'acceptance.items[0].mediaType', 'invalid_media_type'),
+            ({**acceptance, 'sourceMessageIds': [f'msg/{private}']},
+             'acceptance.sourceMessageIds[0]', 'invalid_id'),
+            ({**acceptance, 'sourceMessageIds': ['m1', 'm1']},
+             'acceptance.sourceMessageIds', 'duplicate_entry'),
+            ({**acceptance, 'schemaVersion': True},
+             'acceptance.schemaVersion', 'invalid_schema_version'),
+            ({**acceptance, 'items': [{**item, 'description': ' \n '}]},
+             'acceptance.items[0].description', 'nonempty_text_required'),
+            ({**acceptance, 'items': [{**item, 'expectedCount': 9007199254740992}]},
+             'acceptance.items[0].expectedCount', 'positive_integer_required'),
+            ({**acceptance, 'bindings': [{**binding, 'indexes': [-1]}]},
+             'acceptance.bindings[0].indexes[0]', 'nonnegative_integer_required'),
+            ({**acceptance, 'items': [{**item, 'checks': [
+                {'id': 'c', 'description': 'Look', 'kind': 'visual', 'scope': private}]}]},
+             'acceptance.items[0].checks[0].scope', 'invalid_scope'),
+            ({**acceptance, 'items': [{**item, private: 'unknown extra key'}]},
+             'acceptance.items[0]', 'invalid_field'),
+        ]:
+            with self.subTest(path=path):
+                feedback = update.invoke({'acceptance': candidate})
+                self.assertTrue(feedback.startswith('{') and '"problem"' in feedback,
+                                'The tool must diagnose malformed acceptance fields before sending the update')
+                problem = json.loads(feedback)['problem']
+                self.assertEqual((problem['code'], problem['submission']), ('INVALID_ACCEPTANCE', 'not_sent'))
+                issue, = problem['details']['fieldErrors']
+                self.assertEqual((issue['path'], issue['code']), (path, code))
+                self.assertNotIn(private, feedback)
+                if code == 'invalid_media_type':
+                    self.assertRegex(issue['message'], r'image.*MIME')
+        api.update_goal.assert_not_called()
+        custom = {**acceptance, 'items': [{**item, 'mediaType': 'custom.document-v1'}], 'bindings': []}
+        self.assertEqual(json.loads(update.invoke({'acceptance': custom}))['acceptance'], custom)
+
+    def test_acceptance_validation_feedback_bounds_paths_and_issue_count(self):
+        api = Mock()
+        tools = {item.name: item for item in build_team_tools(api, 'task', 'chat', Catalog(), lambda _: None, lambda: None)}
+        acceptance = {'schemaVersion': 1, 'revision': 1, 'sourceMessageIds': ['m1'], 'items': [False] * 100,
+                      'bindings': []}
+        feedback = tools['update_task_goal'].invoke({'acceptance': acceptance})
+        self.assertTrue(feedback.startswith('{'), 'Acceptance validation errors must use structured feedback')
+        issues = json.loads(feedback)['problem']['details']['fieldErrors']
+        self.assertLessEqual(len(issues), 8)
+        self.assertGreater(len(issues), 0)
+        self.assertEqual(issues[-1]['path'], f'acceptance.items[{len(issues)-1}]')
+        api.update_goal.assert_not_called()
+
+    def test_nested_optional_nulls_are_omitted_from_the_acceptance_update(self):
+        api = Mock()
+        api.update_goal.side_effect = lambda task, payload: payload
+        tools = {item.name: item for item in build_team_tools(api, 'task', 'chat', Catalog(), lambda _: None, lambda: None)}
+        check = {'id': 'content', 'description': 'Check content', 'kind': 'visual'}
+        item = {'id': 'leaf', 'description': 'Leaf', 'role': 'final', 'mediaType': 'image',
+                'expectedCount': 1, 'production': 'independent', 'checks': [check]}
+        binding = {'itemId': 'leaf', 'nodeId': 'node', 'output': 'images'}
+        acceptance = {'schemaVersion': 1, 'revision': 1, 'sourceMessageIds': ['m1'], 'items': [item], 'bindings': [binding]}
+        with_nulls = {**acceptance, 'items': [{**item, 'inputItemIds': None, 'checks': [{**check, 'scope': None}]}],
+                      'bindings': [{**binding, 'indexes': None}]}
+        feedback = tools['update_task_goal'].invoke({'acceptance': with_nulls})
+        self.assertEqual(json.loads(feedback)['acceptance'], acceptance)
+
+    def test_acceptance_api_diagnostics_forward_known_paths_and_rebuild_fixed_reasons(self):
+        api = Mock()
+        request = httpx.Request('POST', 'http://business/internal/tasks/task/goal')
+        private = 'synthetic-private-response-7a'
+        response = httpx.Response(400, request=request, json={'error': {
+            'code': 'INVALID_ACCEPTANCE', 'message': private, 'details': {'fieldErrors': [
+                {'path': f'acceptance.items[0].{private}', 'code': 'invalid_media_type', 'message': private},
+                {'path': 'acceptance.items[0].mediaType', 'code': private, 'message': private},
+                {'path': 'acceptance.items[0].mediaType', 'code': 'invalid_media_type', 'message': private,
+                 'input': private},
+                {'path': 'acceptance.bindings[0].nodeId', 'code': 'unknown_node', 'message': private},
+            ], 'extra': private}}})
+        api.update_goal.side_effect = httpx.HTTPStatusError('failure', request=request, response=response)
+        tools = {item.name: item for item in build_team_tools(api, 'task', 'chat', Catalog(), lambda _: None, lambda: None)}
+        feedback = tools['update_task_goal'].invoke({})
+        self.assertNotIn(private, feedback)
+        details = json.loads(feedback)['problem'].get('details')
+        self.assertIsNotNone(details, 'Known acceptance diagnostics must reach the tool result')
+        self.assertEqual([(issue['path'], issue['code']) for issue in details['fieldErrors']], [
+            ('acceptance.items[0].mediaType', 'invalid_media_type'),
+            ('acceptance.bindings[0].nodeId', 'unknown_node'),
+        ])
+        self.assertRegex(details['fieldErrors'][0]['message'], r'image.*MIME')
+
     def test_typed_acceptance_preserves_user_text_and_both_check_kinds(self):
         api = Mock()
         api.update_goal.side_effect = lambda task, payload: payload

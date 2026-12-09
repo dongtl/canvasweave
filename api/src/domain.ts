@@ -3,9 +3,13 @@ import type { Asset, ConversationEvent, DeliveryScopeChangedDetails, GraphOperat
 import {redactDiagnostic} from './activity-redaction.js';
 import {canvasNodeSize, findNodePosition, layoutSources} from './canvas-layout.js';
 import {isExecutionFailure} from './execution-failure.js';
+import {graphEditTools,graphEditPreflightCodes} from './graph-edit-evidence.js';
+
+export type FieldValidationDetails = {fieldErrors: {path:string; code:string; message:string}[]};
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string, public details?:DeliveryScopeChangedDetails) { super(message); }
+  constructor(public status: number, public code: string, message: string,
+    public details?:DeliveryScopeChangedDetails|FieldValidationDetails) { super(message); }
 }
 export const now = () => new Date().toISOString();
 export const uuid = () => randomUUID();
@@ -159,9 +163,14 @@ export function validateAssetValues(value: unknown, assets: Asset[], depth = 0):
   if (!object(value)) return;
   if (Object.hasOwn(value, 'assetId')) {
     const asset = assets.find(item => item.id === value.assetId);
-    if (!nonempty(value.assetId, 128) || !asset ||
-      (value.version !== undefined && (!Number.isSafeInteger(value.version) || Number(value.version) < 1 || value.version !== asset.version)) ||
-      (value.mimeType !== undefined && value.mimeType !== asset.mimeType)) fail('INVALID_ASSET', 'Material reference does not match a task asset');
+    if (!nonempty(value.assetId, 128) || !asset) fail('INVALID_ASSET', 'Material reference does not match a task asset');
+    if (value.version !== undefined) {
+      if (asset!.version === undefined) fail('ASSET_REFERENCE_VERSION_UNDECLARED', '素材没有声明版本号，请重新读取当前素材引用，不要自行填写版本号。');
+      if (!Number.isSafeInteger(value.version) || Number(value.version) < 1 || value.version !== asset!.version)
+        fail('ASSET_REFERENCE_VERSION_MISMATCH', '素材引用的版本号与实际声明版本不一致，请重新选择或读取准确版本后重试。');
+    }
+    if (value.mimeType !== undefined && value.mimeType !== asset!.mimeType)
+      fail('ASSET_REFERENCE_MIME_MISMATCH', '素材引用的文件类型与实际类型不一致，请重新选择正确素材。');
   }
   for (const item of Object.values(value)) validateAssetValues(item, assets, depth + 1);
 }
@@ -317,7 +326,7 @@ export function makeMessage(role: Message['role'], text: string, refs: ResultRef
   return { id: uuid(), role, text, refs, createdAt: now(), ...(runId?{runId}:{}) };
 }
 
-export type ConversationEventInput = Pick<ConversationEvent,'id'|'type'|'text'|'toolName'|'toolCallId'|'relatedRunId'|'commandId'|'nodeIds'|'problem'|'resolvesToolCallIds'|'resolutionScope'|'readAssets'|'modelObservation'|'summaryEvidence'>;
+export type ConversationEventInput = Pick<ConversationEvent,'id'|'type'|'text'|'toolName'|'toolCallId'|'relatedRunId'|'commandId'|'nodeIds'|'problem'|'resolvesToolCallIds'|'resolvesToolCalls'|'resolutionScope'|'readAssets'|'modelObservation'|'summaryEvidence'>;
 export type SummaryEvidence=NonNullable<ConversationEvent['summaryEvidence']>;
 export function validateSummaryEvidence(evidence:unknown):SummaryEvidence {
   if(!object(evidence)||!nonempty(evidence.goalId,128)||typeof evidence.signature!=='string'||!/^[a-f0-9]{64}$/.test(evidence.signature))
@@ -386,14 +395,24 @@ export function validateConversationEvent(value: unknown): ConversationEventInpu
     const p=input.problem;
     if(input.type!=='tool.failed'||!object(p)||!nonempty(p.code,64)||!/^[A-Z0-9_]+$/.test(p.code)||!nonempty(p.message,3000)||!['not_sent','sent','unknown'].includes(String(p.submission))||typeof p.scope!=='string'||!/^[a-f0-9]{64}$/.test(p.scope))fail('INVALID_EVENT','失败原因结构无效');
     const p2=p as Record<string,string>;
-    const known=input.toolName==='run_nodes'?executePreflight:input.toolName==='update_task_goal'?completionPreflight:undefined;
+    const known=input.toolName==='run_nodes'?executePreflight:input.toolName==='update_task_goal'?completionPreflight:graphEditTools.has(String(input.toolName))?graphEditPreflightCodes:undefined;
     if(p2.submission==='not_sent'&&!known?.has(p2.code))fail('INVALID_EVENT','未提交结论缺少受支持的前置校验依据');
     const details=p2.code==='DELIVERY_SCOPE_CHANGED'&&p2.submission==='not_sent'&&input.toolName==='update_task_goal'
       ?scopeChangeDetails(p2.details):undefined;
     problem={code:p2.code,message:redactDiagnostic(p2.message),submission:p2.submission as 'not_sent'|'sent'|'unknown',scope:p2.scope,...(details?{details}:{})};
   }
-  if(input.resolvesToolCallIds!==undefined&&(input.type!=='tool.completed'||input.toolName!=='run_nodes'||!input.relatedRunId||typeof input.resolutionScope!=='string'||!/^[a-f0-9]{64}$/.test(input.resolutionScope)||!Array.isArray(input.resolvesToolCallIds)||input.resolvesToolCallIds.length<1||input.resolvesToolCallIds.length>100||!input.resolvesToolCallIds.every(id=>nonempty(id,128))))fail('INVALID_EVENT','问题解决关联无效');
-  if(input.resolutionScope!==undefined&&!input.resolvesToolCallIds)fail('INVALID_EVENT','问题解决范围缺少关联');
+  const hasResolution=input.resolvesToolCallIds!==undefined||input.resolvesToolCalls!==undefined;
+  let resolvesToolCalls:ConversationEvent['resolvesToolCalls'];
+  if(hasResolution){
+    if(input.type!=='tool.completed'||!(input.toolName==='run_nodes'&&input.relatedRunId||graphEditTools.has(String(input.toolName))&&input.commandId)||typeof input.resolutionScope!=='string'||!/^[a-f0-9]{64}$/.test(input.resolutionScope))fail('INVALID_EVENT','问题解决关联无效');
+    if(input.resolvesToolCallIds!==undefined&&(!Array.isArray(input.resolvesToolCallIds)||input.resolvesToolCallIds.length<1||input.resolvesToolCallIds.length>100||!input.resolvesToolCallIds.every(id=>nonempty(id,128))))fail('INVALID_EVENT','问题解决关联无效');
+    if(input.resolvesToolCalls!==undefined){
+      if(!Array.isArray(input.resolvesToolCalls)||input.resolvesToolCalls.length<1||input.resolvesToolCalls.length>100||!input.resolvesToolCalls.every(ref=>object(ref)&&Object.keys(ref).every(key=>key==='runId'||key==='toolCallId')&&nonempty(ref.runId,128)&&nonempty(ref.toolCallId,128)))fail('INVALID_EVENT','问题解决来源关联无效');
+      resolvesToolCalls=[...new Map((input.resolvesToolCalls as NonNullable<ConversationEvent['resolvesToolCalls']>).map(ref=>[JSON.stringify([ref.runId,ref.toolCallId]),{runId:ref.runId,toolCallId:ref.toolCallId}])).values()];
+    }
+    if((input.resolvesToolCallIds as string[]|undefined)?.length&&resolvesToolCalls&&new Set(input.resolvesToolCallIds as string[]).size+resolvesToolCalls.length>100)fail('INVALID_EVENT','问题解决关联过多');
+  }
+  if(input.resolutionScope!==undefined&&!hasResolution)fail('INVALID_EVENT','问题解决范围缺少关联');
   let readAssets:ConversationEvent['readAssets'];
   if(input.readAssets!==undefined) {
     if(input.type!=='tool.completed'||!['view_workspace_image','compare_workspace_images','read_workspace_document'].includes(String(input.toolName))||!Array.isArray(input.readAssets)||input.readAssets.length<1||input.readAssets.length>4)fail('INVALID_EVENT','读取回执无效');
@@ -402,5 +421,5 @@ export function validateConversationEvent(value: unknown): ConversationEventInpu
       const ref=raw as NonNullable<ConversationEvent['readAssets']>[number];return {assetId:ref.assetId,kind:ref.kind,...(ref.version!==undefined?{version:ref.version}:{}),...(ref.sha256?{sha256:ref.sha256}:{})};
     });
   }
-  return {id:input.id as string,type:input.type as ConversationEvent['type'],...(modelObservation?{modelObservation}:{}),...(summaryEvidence?{summaryEvidence}:{}),...(input.text!==undefined?{text:input.text as string}:{}),...(input.toolName?{toolName:input.toolName as string}:{}),...(input.toolCallId?{toolCallId:input.toolCallId as string}:{}),...(input.relatedRunId?{relatedRunId:input.relatedRunId as string}:{}),...(input.commandId?{commandId:input.commandId as string}:{}),...(input.nodeIds?{nodeIds:input.nodeIds as string[]}: {}),...(problem?{problem}:{}),...(readAssets?{readAssets}:{}),...(input.resolvesToolCallIds?{resolvesToolCallIds:[...new Set(input.resolvesToolCallIds as string[])],resolutionScope:input.resolutionScope as string}:{})};
+  return {id:input.id as string,type:input.type as ConversationEvent['type'],...(modelObservation?{modelObservation}:{}),...(summaryEvidence?{summaryEvidence}:{}),...(input.text!==undefined?{text:input.text as string}:{}),...(input.toolName?{toolName:input.toolName as string}:{}),...(input.toolCallId?{toolCallId:input.toolCallId as string}:{}),...(input.relatedRunId?{relatedRunId:input.relatedRunId as string}:{}),...(input.commandId?{commandId:input.commandId as string}:{}),...(input.nodeIds?{nodeIds:input.nodeIds as string[]}: {}),...(problem?{problem}:{}),...(readAssets?{readAssets}:{}),...(input.resolvesToolCallIds?{resolvesToolCallIds:[...new Set(input.resolvesToolCallIds as string[])]}:{}),...(resolvesToolCalls?{resolvesToolCalls}:{}),...(hasResolution?{resolutionScope:input.resolutionScope as string}:{})};
 }

@@ -23,6 +23,7 @@ from .runtime_control import RunInterrupted
 from .tool_schemas import valid_selector_segment
 from .canvas_execution import validate_reuse_outputs, consumed_image_versions
 from .execution_failure import execution_failure, normalize_execution_failure, ProviderRequestRejected
+from .reference_images import prepare_image_references, persist_reference_preparations
 
 _TEMPLATE = re.compile(r'\{\{\s*([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\s*\}\}')
 _SIZE_PART = r'(?:[1-9][0-9]{0,4}|\{\{\s*[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+\s*\}\})'
@@ -654,6 +655,7 @@ class V2Executor:
                     active_ports[node_id] = None
                 continue
             self._canvas_image_inputs = {}
+            self._prepared_image_inputs = None
             definition = get_definition(node['type'], node.get('definitionVersion', 1))
             started = perf_counter()
             record = None
@@ -678,7 +680,7 @@ class V2Executor:
                         (normalize_execution_failure(old,paid=True) or {}).get('recovery')=='verify' for old in history):
                     raise UnknownSubmission('该节点此前的付费请求结果尚未核实，请先核对服务商记录和已保存素材。')
                 if node['type'] in _PAID:
-                    self._preflight_paid(node, config, inputs, assets)
+                    self._preflight_paid(node, config, inputs, assets, task_id=task_id)
                 if prior and node_id not in forced:
                     result = prior.get('outputs') or {}
                     self._save(run, node, inputs, 'succeeded', result, fingerprint, config=config)
@@ -740,7 +742,7 @@ class V2Executor:
         self.api.save_node_run(run['taskId'], run['id'], row)
         return row
 
-    def _preflight_paid(self, node, config, inputs, assets):
+    def _preflight_paid(self, node, config, inputs, assets, *, task_id=None):
         kind = node['type']
         if not isinstance(inputs.get('prompt'), str) or not inputs['prompt'].strip():
             raise ValueError('Prompt is required')
@@ -779,6 +781,19 @@ class V2Executor:
             if config.get('preserveReference', True) and not refs:
                 raise ValueError('已要求参考原图，但未绑定参考图，已停止生图。请查看并选择对应原图；'
                                  '不能为消除错误删除参考图。仅当用户要纯创意图时明确关闭参考要求。')
+            if task_id is not None:
+                prepared = self._prepare_image_references(node, config, inputs, assets, task_id)
+                self._prepared_image_inputs = (node['id'], task_id, inputs, prepared)
+
+    def _prepare_image_references(self, node, config, inputs, assets, task_id):
+        selected = _operation_image_model(self.image_model, node['type'])
+        refs = ([inputs['image']] if node['type'] == 'image.edit' else []) + (inputs.get('references') or [])
+        caps = (getattr(selected, 'profile', None) or {}).get('capabilities', {})
+        prepared = prepare_image_references(refs, assets, task_id,
+            lambda ident: self.api.asset(task_id, ident), capabilities=caps)
+        if hasattr(selected, 'validate'):
+            selected.validate(inputs['prompt'], [value.raw for value in prepared], config.get('size'))
+        return prepared
 
     def _execute(self, node, config, inputs, task_id, assets, record, run):
         handler = HANDLERS.get((node['type'], node.get('definitionVersion', 1)))
@@ -861,11 +876,17 @@ class V2Executor:
             size = config.get('size', '1728x2304')
             count = config.get('count', 1) if kind == 'image.generate' else 1
             input_refs = ( [inputs['image']] if kind == 'image.edit' else [] ) + (inputs.get('references') or [])
-            refs = [self.api.asset(task_id, ref['assetId']) for ref in input_refs]
+            self._node_submission = 'not_sent'
+            cached = getattr(self, '_prepared_image_inputs', None)
+            prepared = (cached[3] if cached and cached[0] == node_id and cached[1] == task_id and cached[2] is inputs
+                        else self._prepare_image_references(node, config, inputs, assets, task_id))
+            preparations = persist_reference_preparations(self.api, task_id, input_refs, prepared, assets, run_id=run['id'])
+            refs = [value.raw for value in prepared]
             provenance = {'generationMode': 'reference_generation' if refs else 'text_to_image',
                           'referenceAssets': [dict(assetId=ref['assetId'],
                               version=assets[ref['assetId']].get('version'),
-                              sha256=hashlib.sha256(raw).hexdigest()) for ref, raw in zip(input_refs, refs)],
+                              sha256=value.source_sha256) for ref, value in zip(input_refs, prepared)],
+                          'referencePreparations': preparations,
                           'reviewStatus': 'pending', 'model': getattr(image_model, 'model', None)}
             event('image.references', 'Image source selection; output requires comparison',
                   nodeId=node_id, nodeRunId=record['id'], referenceCount=len(refs),
@@ -899,7 +920,8 @@ class V2Executor:
                         'version': self._version(assets, node_id, 'generated'), 'metadata': {**provenance,
                             **({'modelReceipt': deepcopy(record['modelReceipt'])} if record.get('modelReceipt') else {}),
                             'executionEvidence': {'nodeRunId': record['id'], 'attemptId': f"{record['id']}:{index + 1}",
-                                'submission': 'sent', 'referenceAssets': provenance['referenceAssets']}}})
+                                'submission': 'sent', 'referenceAssets': provenance['referenceAssets'],
+                                'referencePreparations': preparations}}})
                     assets[saved['id']] = saved
                     result.append(_asset_ref(saved))
                     record['outputs'] = {'images': list(result)}

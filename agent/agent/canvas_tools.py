@@ -47,19 +47,41 @@ _EXECUTION_VALIDATION_HINTS = {
 class CanvasEditRejected(Exception):
     """Expected local edit rejection; contains only a static category."""
 
-    def __init__(self, reason: str = 'invalid_input'):
+    def __init__(self, reason: str = 'invalid_input', field_errors: list[dict] | None = None):
         self.reason = reason
+        self.field_errors = field_errors
         super().__init__(reason)
 
 
-def _reply(tool_name: str, reason: str, detail: str = '') -> str:
+def _local_edit_fields(exc: ValueError) -> list[dict] | None:
+    """Recognize owned validation reasons, never reflect node IDs or arbitrary field names."""
+    reasons = {
+        'Invalid node input: ': ('data.inputsValues.', 'unsupported input field for this node type'),
+        'Invalid node config: ': ('data.config.', 'unsupported config field or invalid declared type'),
+        'Invalid constant type: ': ('data.inputsValues.', 'constant content must match the declared input type'),
+    }
+    text = str(exc)
+    for prefix, (path, reason) in reasons.items():
+        if text.startswith(prefix):
+            field = text[len(prefix):].rsplit('.', 1)[-1]
+            registered = {name for definition in list_definitions() for name in definition['inputSchema']['properties']}
+            return [{'path': path + (field if field in registered else '<field>'), 'reason': reason}]
+    return None
+
+
+def _reply(tool_name: str, reason: str, detail: str = '', *, code: str | None = None,
+           field_errors: list[dict] | None = None) -> str:
     event('tool.rejected', 'Workflow tool rejected', level='warning',
           operation=tool_name, status=reason)
     if reason == 'revision_conflict':
-        return 'Workflow revision changed. Call get_latest_task, inspect the graph, then retry with its revision.'
-    return ('Invalid workflow edit. ' + (detail + '\n' if detail else '') +
+        message = 'Workflow revision changed. Call get_latest_task, inspect the graph, then retry with its revision.'
+    else:
+        message = ('Invalid workflow edit. ' + (detail + '\n' if detail else '') +
             'Read get_workflow_operations, list_node_definitions and get_latest_task, then correct the operation fields. '
             '保留原任务需要的提示词、素材和引用，修正对应字段；不要删除输入来消除错误。')
+    code = code or {'revision_conflict': 'REVISION_CONFLICT', 'invalid_schema': 'INVALID_TOOL_SCHEMA'}.get(reason, 'INVALID_GRAPH')
+    return json.dumps({'submitted': False, 'problem': {'code': code, 'message': message,
+        'submission': 'not_sent'}, **({'fieldErrors': field_errors} if field_errors else {})}, ensure_ascii=False)
 
 
 def _schema_reply(tool_name: str) -> Callable:
@@ -88,6 +110,7 @@ def _schema_reply(tool_name: str) -> Callable:
             'too_short': 'expected [source node ID, output field, ...path segments]',
         }
         details = []
+        field_errors = []
         # Never echo ValidationError's input/context/message: these may contain
         # the private prompt, asset data or an invalid discriminator value.
         errors = _error.errors(include_input=False, include_context=False, include_url=False)
@@ -111,10 +134,12 @@ def _schema_reply(tool_name: str) -> Callable:
                 'model_type', 'model_attributes_type', 'dict_type', 'union_tag_invalid', 'union_tag_not_found',
             }:
                 hint = 'each input needs {type: constant|ref|template|collection, content: ...}'
-            details.append(''.join(parts) + ': ' + hint)
+            path = ''.join(parts)
+            details.append(path + ': ' + hint)
+            field_errors.append({'path': path, 'reason': hint})
         if len(errors) > len(details):
             details.append(f'{len(errors) - len(details)} further field errors; fix these and retry.')
-        return _reply(tool_name, 'invalid_schema', '\n'.join(details))
+        return _reply(tool_name, 'invalid_schema', '\n'.join(details), field_errors=field_errors)
     return reply
 
 
@@ -123,6 +148,9 @@ def _api_edit_detail(exc: httpx.HTTPStatusError) -> str:
     hints = {
         'INVALID_INPUT': '检查 inputsValues/value 的绑定结构、引用 selector 和上游依赖。每个输入须使用 {type: constant|ref|template|collection, content: ...}。',
         'INVALID_ASSET': '素材引用与任务资产不匹配。读取素材列表，核对 assetId、version、mimeType；文档不能伪装为图片。',
+        'ASSET_REFERENCE_VERSION_UNDECLARED': '素材未声明 version。调用 get_latest_task 读取 assetRefs，保留 assetId 与实际 mimeType，省略 version；画布显示 V1 不代表素材有 version=1。',
+        'ASSET_REFERENCE_VERSION_MISMATCH': '引用 version 与素材真实声明版本不一致。调用 get_latest_task 读取 assetRefs，复制当前素材的准确版本。',
+        'ASSET_REFERENCE_MIME_MISMATCH': '引用 mimeType 与素材真实类型不一致。调用 get_latest_task 读取 assetRefs 并复制实际 mimeType；文档不能伪装为图片。',
         'INVALID_GRAPH': '检查节点结构、重复 ID、连线端口和循环依赖。',
         'INVALID_OPERATIONS': '操作结构不符合 API 契约，读取 get_workflow_operations 核对 type 和对应字段。',
         'INVALID_COMMAND': '检查命令标识、expectedRevision 与 operations 数组。',
@@ -186,8 +214,22 @@ def _client_rejection(exc: httpx.HTTPStatusError) -> str | None:
 
 def build_canvas_tools(api, task_id: str, parent_run_id: str,
                        emit: Callable[[dict], None], ensure_running: Callable[[], None],
-                       image_model_id: str | None = None):
+                       image_model_id=None):
     """Build scoped tools; all edits use the API's current revision and validation."""
+
+    def asset_reader(ident):
+        ensure_running()
+        return api.asset(task_id, ident)
+
+    def inspect(snap, scope, node_id):
+        inspection = inspect_execution_inputs(snap, scope, node_id or None, image_model_id,
+            asset_reader=asset_reader if callable(getattr(api, 'asset', None)) else None)
+        for ident in inspection['deferredReferenceNodeIds']:
+            node = next(item for item in snap['task']['graph']['nodes'] if item['id'] == ident)
+            inspection['failures'].append(execution_failure(ValueError(
+                'Reference image bytes could not be checked; restore the local asset reader before submitting'),
+                phase='validation', node=node, paid=True))
+        return inspection
 
     def submit(expected_revision: int, operations: list[dict], *, validate_locally: bool = True):
         if hasattr(api, 'command'):
@@ -202,7 +244,7 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
                 try:
                     build_patch(snap['task'], operations)
                 except ValueError as exc:
-                    raise CanvasEditRejected() from exc
+                    raise CanvasEditRejected(field_errors=_local_edit_fields(exc)) from exc
             return operations
         return api.actions(task_id, build)
 
@@ -222,12 +264,19 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
                               nextStep='画布修改已保存，尚未提交执行。按原任务继续补齐输入与配置，调用 validate_workflow 校验；用户已要求执行时，校验后调用 run_nodes。')
             return 'Workflow patch saved' + ('\n' + json.dumps(result, ensure_ascii=False, default=str) if result else '')
         except CanvasEditRejected as exc:
-            raise ToolException(_reply(tool_name, exc.reason)) from None
+            detail = '\n'.join(row['path'] + ': ' + row['reason'] for row in exc.field_errors or [])
+            raise ToolException(_reply(tool_name, exc.reason, detail, field_errors=exc.field_errors)) from None
         except httpx.HTTPStatusError as exc:
             category = _client_rejection(exc)
             if category is None:
                 raise
-            raise ToolException(_reply(tool_name, category, _api_edit_detail(exc))) from None
+            code = api_error_code(exc)
+            supported = {'INVALID_INPUT', 'INVALID_ASSET', 'INVALID_GRAPH', 'INVALID_OPERATIONS',
+                'INVALID_COMMAND', 'NODE_NOT_FOUND', 'REVISION_CONFLICT', 'INVALID_REVISION',
+                'ASSET_REFERENCE_VERSION_UNDECLARED', 'ASSET_REFERENCE_VERSION_MISMATCH',
+                'ASSET_REFERENCE_MIME_MISMATCH'}
+            raise ToolException(_reply(tool_name, category, _api_edit_detail(exc),
+                code=code if code in supported else 'INVALID_INPUT')) from None
 
     @tool
     def list_node_definitions(query: str = '', offset: int = 0, limit: int = 20) -> str:
@@ -236,7 +285,7 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
         if offset < 0 or limit < 1:
             return 'Invalid page. Use offset >= 0 and limit >= 1.'
         terms = query.casefold().split()
-        definitions = list_definitions(image_model_id)
+        definitions = list_definitions(getattr(image_model_id, 'model', image_model_id))
         matches = [item for item in definitions if all(term in
                    (item['type'] + ' ' + item['label'] + ' ' + item['description']).casefold() for term in terms)]
         suggestions = [{'type': item['type'], 'label': item['label']} for item in definitions if not matches
@@ -259,7 +308,7 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
     @tool
     def get_latest_task(node_offset: int = 0, node_limit: int = 25,
                         edge_offset: int = 0, edge_limit: int = 100,
-                        asset_offset: int = 0, asset_limit: int = 25) -> str:
+                        asset_offset: int = 0, asset_limit: int = 25, asset_id: str = '') -> str:
         """Read current revision and complete paged graph, assets and run summaries; no string truncation."""
         ensure_running()
         if min(node_offset, edge_offset, asset_offset) < 0 or not all(
@@ -269,6 +318,9 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
         snap = api.snapshot(task_id)
         task = snap['task']; graph = task['graph']
         assets = snap.get('assets', [])
+        if asset_id:
+            assets = [asset for asset in assets if asset.get('id') == asset_id and asset.get('taskId') == task_id]
+        selected_assets = assets[asset_offset:asset_offset + asset_limit]
         return json.dumps({
             'taskId': task_id, 'revision': task['revision'],
             'schemaVersion': graph.get('schemaVersion', 1),
@@ -278,7 +330,11 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
             'nodeCount': len(graph['nodes']), 'nodeOffset': node_offset,
             'edges': graph['edges'][edge_offset:edge_offset + edge_limit],
             'edgeCount': len(graph['edges']), 'edgeOffset': edge_offset,
-            'assets': assets[asset_offset:asset_offset + asset_limit],
+            'assets': selected_assets,
+            'assetRefs': [{'assetId': asset['id'],
+                **({'version': asset['version']} if asset.get('version') is not None else {}),
+                **({'mimeType': asset['mimeType']} if asset.get('mimeType') is not None else {})}
+                for asset in selected_assets],
             'assetCount': len(assets), 'assetOffset': asset_offset,
             'recentRuns': snap.get('runs', [])[-10:],
             'recentNodeRuns': snap.get('nodeRuns', [])[-20:],
@@ -311,7 +367,7 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
         ensure_running()
         snap = api.snapshot(task_id)
         try:
-            inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
+            inspection=inspect(snap,scope,node_id)
             order=[ident for ident in inspection['selectedNodeIds'] if ident not in inspection['deferredActivationNodeIds']+inspection['inactiveNodeIds']]
             warnings = image_workflow_advisories(snap['task']['graph'], order)
             needs_adjustment = [item for item in warnings
@@ -384,7 +440,7 @@ def build_canvas_tools(api, task_id: str, parent_run_id: str,
         if node_id and not any(node['id'] == node_id for node in snap['task']['graph']['nodes']):
             raise ToolException('未提交：node_id 必须是最新画布中的单个节点 ID，不能拼接多个 ID。先调用 get_latest_task；运行整图请使用 scope=all 并省略 node_id。')
         if snap['task']['revision'] == expected_revision or hasattr(api, 'command'):
-            inspection=inspect_execution_inputs(snap,scope,node_id or None,image_model_id)
+            inspection=inspect(snap,scope,node_id)
             if inspection['failures']:
                 raise ToolException(json.dumps({'submitted':False,
                     'status':'needs_verification' if any(item['recovery']=='verify' for item in inspection['failures']) else 'needs_adjustment',

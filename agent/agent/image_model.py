@@ -7,6 +7,7 @@ import re
 from hashlib import sha256
 from time import perf_counter
 from .diagnostics import event
+from .image_inputs import prepare_reference_image
 
 import httpx
 from PIL import Image
@@ -198,12 +199,9 @@ def validate_reference_count(count: int, model: str | None):
 
 
 def reference_image_uri(raw: bytes) -> str:
-    """Send original image bytes, preserving detail, format and transparency."""
-    with Image.open(io.BytesIO(raw)) as source:
-        mime = Image.MIME.get(source.format)
-        if not mime or not mime.startswith('image/'):
-            raise ValueError('无法识别参考图片格式，请选择可用原图')
-    return f'data:{mime};base64,' + base64.b64encode(raw).decode('ascii')
+    """Keep supported bytes or use the explicit lossless MPO primary frame."""
+    prepared = prepare_reference_image(raw)
+    return f'data:{prepared.mime_type};base64,' + base64.b64encode(prepared.raw).decode('ascii')
 
 
 def image_uri(raw: bytes) -> str:
@@ -221,14 +219,18 @@ class ImageModel:
             raise ValueError("Image model API key is not configured")
         self.api_key, self.model, self.base_url = api_key, model, base_url.rstrip("/")
         self.last_receipt = None
+        self.last_reference_preparations = []
 
     def generate(self, prompt: str, references: list[bytes], *, size: str | None = None,
                  preserve_reference: bool = True, background_only: bool = True) -> bytes:
         self.last_receipt = None
+        self.last_reference_preparations = []
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("生图提示词不能为空")
         size = validate_size(size, self.model)
         validate_reference_count(len(references), self.model)
+        self.last_reference_preparations = [prepare_reference_image(raw) for raw in references]
+        references = [item.raw for item in self.last_reference_preparations]
         started = perf_counter()
         event('image.start', 'Image generation started', model=self.model,
               promptLength=len(prompt), size=size, referenceCount=len(references))

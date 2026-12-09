@@ -2,6 +2,8 @@ import copy
 import json
 import unittest
 import httpx
+import io
+from PIL import Image
 from types import SimpleNamespace
 
 from langchain_core.tools import ToolException
@@ -14,6 +16,13 @@ from agent.v2 import execution_fingerprint, resolve_node_inputs
 
 MODEL='doubao-seedream-4-0-250828'
 constant=lambda value:{'type':'constant','content':value}
+
+
+class ReadableImages:
+    def asset(self, _task_id, _asset_id):
+        out = io.BytesIO()
+        Image.new('RGB',(8,8),'red').save(out,'PNG')
+        return out.getvalue()
 
 
 def snapshot(count=20):
@@ -29,7 +38,7 @@ def snapshot(count=20):
 class ExecutionPreflightTests(unittest.TestCase):
     def test_typed_model_snapshot_rejection_is_not_an_uncertain_submission(self):
         snap=snapshot(1)
-        class API:
+        class API(ReadableImages):
             def snapshot(self,_):return copy.deepcopy(snap)
             def submit_run(self,*args,**kwargs):
                 request=httpx.Request('POST','http://synthetic/runs')
@@ -51,7 +60,7 @@ class ExecutionPreflightTests(unittest.TestCase):
 
     def test_admission_race_with_unknown_dispatch_returns_feedback_instead_of_aborting_sdk(self):
         snap=snapshot(1)
-        class API:
+        class API(ReadableImages):
             def snapshot(self,_):return copy.deepcopy(snap)
             def submit_run(self,*args,**kwargs):
                 req=httpx.Request('POST','http://synthetic/runs')
@@ -118,7 +127,7 @@ class ExecutionPreflightTests(unittest.TestCase):
 
     def test_run_tool_returns_a_native_tool_error_instead_of_admitting_invalid_work(self):
         snap=snapshot()
-        class API:
+        class API(ReadableImages):
             def snapshot(self,_):return copy.deepcopy(snap)
             def submit_run(self,*args,**kwargs):self.fail('invalid workflow was admitted')
         api=API();api.fail=self.fail
